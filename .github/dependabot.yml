@@ -5,7 +5,18 @@ updates:
     schedule: {interval: weekly}
     commit-message: {prefix: build, include: scope}
     groups:
-      all: {patterns: ["*"], update-types: [minor, patch]}
+      all:
+        patterns: ["*"]
+        update-types: [minor, patch]
+        # Evasion-critical modules are excluded so each bump is its own PR and
+        # runs the lab gate (.github/workflows/evasion-gate.yml).
+        exclude-patterns:
+          - "github.com/refraction-networking/utls"
+          - "github.com/quic-go/quic-go"
+          - "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake/*"
+          - "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/webtunnel"
+          - "github.com/Diniboy1123/usque"
+          - "github.com/xtaci/smux"
   - package-ecosystem: github-actions
     directory: /
     schedule: {interval: weekly}

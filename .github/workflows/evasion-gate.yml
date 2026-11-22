@@ -1,0 +1,58 @@
+name: evasion-gate
+
+# Dependabot ships each evasion-critical module (utls, quic-go, snowflake,
+# webtunnel, usque, smux) as its own PR. A bump there can change the ClientHello,
+# QUIC or tunnel shape without breaking a unit test, so such PRs must also pass
+# the dotvpn-lab fingerprint and censor suites before merge.
+# Dependabot PRs cannot read repository secrets: add CI_TOKEN as a Dependabot secret.
+
+on:
+  pull_request:
+    paths: [go.mod, go.sum]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evasion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dotvpn-relay
+          fetch-depth: 0
+          persist-credentials: false
+      - name: touches an evasion module?
+        id: scope
+        working-directory: dotvpn-relay
+        run: |
+          if git diff "origin/${{ github.base_ref }}...HEAD" -- go.mod | grep -E '^[+-][^+-].*(refraction-networking/utls|quic-go/quic-go|snowflake|webtunnel|Diniboy1123/usque|xtaci/smux)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, persist-credentials: false}
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: payam-foundation/dotvpn-wire, ref: main, path: dotvpn-wire, persist-credentials: false}
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: payam-foundation/dotvpn-core, ref: main, path: dotvpn-core, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: payam-foundation/dotvpn-client, ref: main, path: dotvpn-client, persist-credentials: false}
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: dotvpn-lab/go.mod
+      - if: steps.scope.outputs.run == 'true'
+        run: go work init ./dotvpn-lab ./dotvpn-wire ./dotvpn-core ./dotvpn-relay ./dotvpn-client
+      - if: steps.scope.outputs.run == 'true'
+        name: fingerprint and censor suites
+        working-directory: dotvpn-lab
+        run: go test -race -count=1 -short -timeout 20m -v ./suites/fingerprint/... ./suites/censor/...
