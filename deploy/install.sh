@@ -33,6 +33,8 @@
 #        --store-control    curated: persist --control as control_url override
 #        --bw-ingress Mbps  app-level ingress cap (peer→relay; 0=unlimited)
 #        --bw-egress Mbps   app-level egress cap (relay→peer; 0=unlimited)
+#        --max-streams N    refuse new sessions past N live ones (0=no manual cap)
+#        --max-mbps Mbps    refuse new sessions past this total rate (0=no manual cap)
 #        --bw-avg-cap Mbps  24h average soft-cap (requires --bw-throttle)
 #        --bw-throttle Mbps sustained Mbps when 24h average soft-cap engages
 #        --version vX.Y.Z   release to install (default latest)
@@ -65,7 +67,7 @@ CONTROL="https://${CONTROL_DOMAIN}${CONTROL_MOUNT}"
 PIN="" DECOY="" LISTEN="" DOMAIN="" EMAIL="" REGISTER=0 DONATE=0
 DNS_CARRIER=0 DNS_CARRIER_SET=0
 BEAT_MODE="" BEAT_MODE_SET=0 STORE_CONTROL=0
-BW_INGRESS="" BW_EGRESS="" BW_AVG_CAP="" BW_THROTTLE=""
+BW_INGRESS="" BW_EGRESS="" BW_AVG_CAP="" BW_THROTTLE="" MAX_STREAMS="" MAX_MBPS=""
 LOWKEY=0 NAME="" QUIET=0
 VERSION=latest FROM_DIR="" TOKEN_STDIN=0 ACTION=install START=1 FIREWALL=1
 NONINTERACTIVE=0 PURGE_FW=0 LISTEN_SET=0 REGISTER_SET=0 CONTROL_SET=0
@@ -113,6 +115,8 @@ while [ $# -gt 0 ]; do
     --store-control) STORE_CONTROL=1; shift ;;
     --bw-ingress) need "$@"; BW_INGRESS=$2; shift 2 ;;
     --bw-egress) need "$@"; BW_EGRESS=$2; shift 2 ;;
+    --max-streams) need "$@"; MAX_STREAMS=$2; shift 2 ;;
+    --max-mbps) need "$@"; MAX_MBPS=$2; shift 2 ;;
     --bw-avg-cap) need "$@"; BW_AVG_CAP=$2; shift 2 ;;
     --bw-throttle) need "$@"; BW_THROTTLE=$2; shift 2 ;;
     --version) need "$@"; VERSION=$2; shift 2 ;;
@@ -939,6 +943,14 @@ interactive_fill() {
       esac
       ;;
   esac
+  local gate_ask=n
+  prompt gate_ask "Cap how many sessions this relay takes before telling clients it is full?" "n"
+  case "$gate_ask" in
+    y|Y|yes|YES)
+      prompt MAX_STREAMS "Max live sessions (0=no manual cap)" "${MAX_STREAMS:-0}"
+      prompt MAX_MBPS "Max total Mbps (0=no manual cap)" "${MAX_MBPS:-0}"
+      ;;
+  esac
   echo
   log "summary: mode=$([ "$REGISTER" -eq 1 ] && echo register || echo enroll) visibility=$([ "$DONATE" -eq 1 ] && echo donated || echo private) email=${EMAIL:--} decoy=${DECOY:-guided} listen=${LISTEN:-:443} domain=${DOMAIN:--} dns_carrier=$([ "$DNS_CARRIER" -eq 1 ] && echo on || echo off) control=$CONTROL beat=$BEAT_MODE bw_in=${BW_INGRESS:--} bw_out=${BW_EGRESS:--}"
   local ok=y
@@ -1259,6 +1271,8 @@ apply_ops_config() {
   if [ -n "$DOMAIN" ]; then conf_args+=(-domain "$DOMAIN"); fi
   if [ -n "$BW_INGRESS" ]; then conf_args+=(-bandwidth-ingress "$BW_INGRESS"); fi
   if [ -n "$BW_EGRESS" ]; then conf_args+=(-bandwidth-egress "$BW_EGRESS"); fi
+  if [ -n "$MAX_STREAMS" ]; then conf_args+=(-max-streams "$MAX_STREAMS"); fi
+  if [ -n "$MAX_MBPS" ]; then conf_args+=(-max-mbps "$MAX_MBPS"); fi
   if [ -n "$BW_AVG_CAP" ] || [ -n "$BW_THROTTLE" ]; then
     [ -n "$BW_AVG_CAP" ] && [ -n "$BW_THROTTLE" ] || die "--bw-avg-cap and --bw-throttle go together"
     conf_args+=(-avg-window 24h -avg-cap "$BW_AVG_CAP" -throttle "$BW_THROTTLE")

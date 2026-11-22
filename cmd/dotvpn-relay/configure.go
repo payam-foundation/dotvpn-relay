@@ -17,6 +17,8 @@ func cmdConfigure(ctx context.Context, args []string) error {
 	pin := fs.String("pin", "", "control TLS SPKI pin")
 	inMbps := fs.Float64("bandwidth-ingress", -1, "ingress Mbps cap (0=unlimited; omit to leave)")
 	outMbps := fs.Float64("bandwidth-egress", -1, "egress Mbps cap (0=unlimited; omit to leave)")
+	maxStreams := fs.Int("max-streams", -1, "refuse new sessions past this many live ones (0=no manual cap; omit to leave)")
+	maxMbps := fs.Float64("max-mbps", -1, "refuse new sessions past this total Mbps (0=no manual cap; omit to leave)")
 	avgWindow := fs.String("avg-window", "", "rolling average window (e.g. 24h); empty clears avg soft-cap when -clear-avg")
 	avgCap := fs.Float64("avg-cap", -1, "rolling average cap Mbps")
 	throttle := fs.Float64("throttle", -1, "Mbps when average soft-cap engages")
@@ -62,6 +64,14 @@ func cmdConfigure(ctx context.Context, args []string) error {
 		c.BandwidthEgressMbps = *outMbps
 		changed = true
 	}
+	if *maxStreams >= 0 {
+		c.MaxStreams = *maxStreams
+		changed = true
+	}
+	if *maxMbps >= 0 {
+		c.MaxMbps = *maxMbps
+		changed = true
+	}
 	if *clearAvg {
 		c.BandwidthAvgWindow = ""
 		c.BandwidthAvgCapMbps = 0
@@ -100,6 +110,7 @@ func cmdConfigure(ctx context.Context, args []string) error {
 	resolved, _ := resolveControlURL(c.ControlURL)
 	fmt.Println("control:  ", resolved.String(), "(override="+boolStr(c.ControlURL != "")+")")
 	fmt.Printf("bandwidth: in=%.2f out=%.2f Mbps\n", c.BandwidthIngressMbps, c.BandwidthEgressMbps)
+	fmt.Printf("gate:      max_streams=%d max_mbps=%.2f (0 = no manual cap)\n", c.MaxStreams, c.MaxMbps)
 	if c.BandwidthAvgWindow != "" {
 		fmt.Printf("avg soft:  window=%s cap=%.2f throttle=%.2f\n",
 			c.BandwidthAvgWindow, c.BandwidthAvgCapMbps, c.BandwidthThrottleMbps)
