@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -91,101 +90,6 @@ func cmdStatus(ctx context.Context, args []string) error {
 
 func relayInviteURI(id string) string {
 	return "dvr://" + id
-}
-
-func cmdDoctor(ctx context.Context, args []string) error {
-	fs, cfg := flags("doctor")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	path := configPath(*cfg)
-	c, err := config.Load(path)
-	if err != nil {
-		return err
-	}
-	var failed int
-	check := func(ok bool, name, detail string) {
-		mark := "ok"
-		if !ok {
-			mark = "FAIL"
-			failed++
-		}
-		fmt.Printf("  %-5s %s: %s\n", mark, name, detail)
-	}
-
-	fmt.Println("doctor")
-	unit := prog() + ".service"
-	st := unitState(ctx, unit)
-	check(strings.HasPrefix(st, "active"), "systemd", st)
-
-	if err := pingHealthz(ctx, c.AdminListen); err != nil {
-		check(false, "healthz", err.Error())
-	} else {
-		check(true, "healthz", "ok at "+c.AdminListen)
-	}
-
-	parked, active, bytesIn, bytesOut, sessions, err := fetchMetrics(ctx, c.AdminListen)
-	if err != nil {
-		check(false, "metrics", err.Error())
-	} else {
-		check(true, "metrics", fmt.Sprintf("parked=%d active=%d bytes_in=%d bytes_out=%d sessions=%d",
-			parked, active, bytesIn, bytesOut, sessions))
-	}
-
-	_, port, err := splitHostPortDefault(c.Listen, "443")
-	if err != nil {
-		check(false, "listen", err.Error())
-	} else if tcpLocalListening(port) {
-		check(true, "tcp "+port, "listening ("+c.Listen+")")
-	} else {
-		check(false, "tcp "+port, "not listening ("+c.Listen+")")
-	}
-
-	if c.DNSListen != "" {
-		_, dnsPort, err := splitHostPortDefault(c.DNSListen, "53")
-		if err != nil {
-			check(false, "udp dns", err.Error())
-		} else if udpLocalListening(dnsPort) {
-			check(true, "udp "+dnsPort, "listening ("+c.DNSListen+")")
-		} else {
-			check(false, "udp "+dnsPort, "not listening ("+c.DNSListen+")")
-		}
-	}
-
-	if c.Decoy != "" {
-		dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		err := dialTCP(dctx, c.Decoy)
-		cancel()
-		if err != nil {
-			check(false, "decoy", c.Decoy+": "+err.Error())
-		} else {
-			check(true, "decoy", c.Decoy+" accepts TCP")
-		}
-	}
-
-	if free, err := rootFreeKB(); err != nil {
-		check(false, "disk", err.Error())
-	} else if free < 524288 {
-		check(false, "disk", fmt.Sprintf("/ has %d kB free (<512 MiB)", free))
-	} else {
-		check(true, "disk", fmt.Sprintf("/ has %d kB free", free))
-	}
-
-	dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	rep := domaincheck.Check(dctx, c.CheckDomain(), c.Listen, c.DNSListen)
-	cancel()
-	for _, r := range rep.Results {
-		if r.Skipped {
-			fmt.Printf("  skip  %s: %s\n", r.Name, r.Detail)
-			continue
-		}
-		check(r.OK, "domain/"+r.Name, r.Detail)
-	}
-
-	if failed > 0 {
-		return fmt.Errorf("%d check(s) failed", failed)
-	}
-	return nil
 }
 
 func printDomainReport(rep domaincheck.Report) {
@@ -293,72 +197,4 @@ func parseMetrics(r io.Reader) (parked, active, bytesIn, bytesOut, sessions int,
 		active = 0
 	}
 	return parked, active, bytesIn, bytesOut, sessions, nil
-}
-
-func splitHostPortDefault(addr, defPort string) (host, port string, err error) {
-	if addr == "" {
-		return "", "", errors.New("empty address")
-	}
-	if strings.HasPrefix(addr, ":") {
-		p := strings.TrimPrefix(addr, ":")
-		if p == "" {
-			p = defPort
-		}
-		return "", p, nil
-	}
-	h, p, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "", "", err
-	}
-	if p == "" {
-		p = defPort
-	}
-	return h, p, nil
-}
-
-func tcpLocalListening(port string) bool {
-	return ssHas("tln", port)
-}
-
-func udpLocalListening(port string) bool {
-	return ssHas("uln", port)
-}
-
-func ssHas(mode, port string) bool {
-	out, err := exec.Command("ss", "-"+mode).Output()
-	if err != nil {
-		return false
-	}
-	needle := ":" + port
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-func dialTCP(ctx context.Context, addr string) error {
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return err
-	}
-	return c.Close()
-}
-
-func rootFreeKB() (int64, error) {
-	out, err := exec.Command("df", "-Pk", "/").Output()
-	if err != nil {
-		return 0, err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) < 2 {
-		return 0, errors.New("df output short")
-	}
-	fields := strings.Fields(lines[1])
-	if len(fields) < 4 {
-		return 0, errors.New("df fields short")
-	}
-	return strconv.ParseInt(fields[3], 10, 64)
 }
