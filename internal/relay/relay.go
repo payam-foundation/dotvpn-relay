@@ -121,6 +121,12 @@ func (s *Server) RunGate(ctx context.Context) {
 	})
 }
 
+// RunBandwidth samples the byte counters into the aggregate rates and the
+// rolling-average soft cap until ctx ends.
+func (s *Server) RunBandwidth(ctx context.Context) {
+	s.bw.run(ctx, func() (uint64, uint64) { return s.bytesIn.Load(), s.bytesOut.Load() })
+}
+
 // Parked is the number of idle node connections held.
 func (s *Server) Parked() int { return s.pool.count() }
 
@@ -144,7 +150,6 @@ func (s *Server) BandwidthRates() (inBps, outBps uint64) { return s.bw.Rates() }
 
 // ServeTCP accepts until ctx ends or ln fails.
 func (s *Server) ServeTCP(ctx context.Context, ln net.Listener) error {
-	go s.bw.startAvg(ctx)
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	for {
 		c, err := ln.Accept()

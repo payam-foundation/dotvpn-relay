@@ -7,6 +7,18 @@ import (
 	"sync"
 )
 
+// chunkPool recycles pump read buffers. Ownership: pump takes a buffer, fills
+// it and hands it over the channel; from then on only the consumer (parked.Read)
+// holds it, and returns it once fully copied out. A buffer still queued when the
+// tunnel closes is simply left to the GC.
+var chunkPool = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
+
+// chunk is one pump read: data is (*buf)[:n].
+type chunk struct {
+	buf  *[]byte
+	data []byte
+}
+
 // parked is an authenticated, idle pool connection from a node. A pump
 // goroutine owns the carrier's Read from the start, so a node that closes the
 // connection is noticed at once, and the same goroutine feeds the splice once
@@ -14,16 +26,17 @@ import (
 // first bytes to arrive are always the client's relayed handshake.
 type parked struct {
 	c    net.Conn
-	data chan []byte
+	data chan chunk
 	dead chan struct{}
 	done chan struct{}
 	once sync.Once
 	err  error
 	left []byte
+	held *[]byte // pool buffer behind left
 }
 
 func newParked(c net.Conn) *parked {
-	p := &parked{c: c, data: make(chan []byte), dead: make(chan struct{}), done: make(chan struct{})}
+	p := &parked{c: c, data: make(chan chunk), dead: make(chan struct{}), done: make(chan struct{})}
 	go p.pump()
 	return p
 }
@@ -31,15 +44,17 @@ func newParked(c net.Conn) *parked {
 func (p *parked) pump() {
 	defer close(p.dead)
 	defer close(p.data)
-	buf := make([]byte, 32<<10)
 	for {
-		n, err := p.c.Read(buf)
+		buf := chunkPool.Get().(*[]byte)
+		n, err := p.c.Read(*buf)
 		if n > 0 {
 			select {
-			case p.data <- bytes.Clone(buf[:n]):
+			case p.data <- chunk{buf: buf, data: (*buf)[:n]}:
 			case <-p.done:
 				return
 			}
+		} else {
+			chunkPool.Put(buf)
 		}
 		if err != nil {
 			p.err = err
@@ -57,10 +72,14 @@ func (p *parked) Read(b []byte) (int, error) {
 			}
 			return 0, p.err
 		}
-		p.left = d
+		p.left, p.held = d.data, d.buf
 	}
 	n := copy(b, p.left)
 	p.left = p.left[n:]
+	if len(p.left) == 0 && p.held != nil {
+		chunkPool.Put(p.held)
+		p.held, p.left = nil, nil
+	}
 	return n, nil
 }
 

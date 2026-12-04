@@ -594,6 +594,7 @@ func serve(ctx context.Context, c *config.Config) error {
 		return err
 	}
 	go srv.RunGate(ctx)
+	go srv.RunBandwidth(ctx)
 	errc := make(chan error, 3)
 	go func() { errc <- srv.ServeTCP(ctx, ln) }()
 	if c.DNSListen != "" {
