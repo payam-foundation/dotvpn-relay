@@ -60,6 +60,10 @@ type Config struct {
 	// AdminListen serves /healthz and /metrics. Loopback or unix socket only.
 	AdminListen string `yaml:"admin_listen"`
 	MaxConns    int    `yaml:"max_conns"`
+	// MaxStreams and MaxMbps are manual admission guardrails: past them the
+	// relay tells new clients it is full (0 = no manual cap).
+	MaxStreams int     `yaml:"max_streams,omitempty"`
+	MaxMbps    float64 `yaml:"max_mbps,omitempty"`
 	// MaxPoolPerNode / MaxPool bound parked reverse tunnels (0 = package defaults 16 / 1024).
 	MaxPoolPerNode int `yaml:"max_pool_per_node"`
 	MaxPool        int `yaml:"max_pool"`
@@ -120,6 +124,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxConns < 0 {
 		return errors.New("max_conns must be >= 0 (0 keeps the default)")
+	}
+	if c.MaxStreams < 0 || c.MaxMbps < 0 {
+		return errors.New("max_streams and max_mbps must be >= 0 (0 = no manual cap)")
 	}
 	if c.MaxPoolPerNode < 0 {
 		return errors.New("max_pool_per_node must be >= 0 (0 keeps the default)")

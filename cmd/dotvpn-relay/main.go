@@ -575,6 +575,7 @@ func serve(ctx context.Context, c *config.Config) error {
 	srv, err := relay.New(relay.Options{
 		Identity: priv, Verifier: auth.NewVerifier(pubs...), Fallback: fallback,
 		MaxConns: c.MaxConns, MaxPoolPerNode: c.MaxPoolPerNode, MaxPool: c.MaxPool,
+		MaxStreams: c.MaxStreams, MaxMbps: c.MaxMbps,
 		Bandwidth: relay.BandwidthOpts{
 			IngressMbps: c.BandwidthIngressMbps, EgressMbps: c.BandwidthEgressMbps,
 			AvgWindow: c.AvgWindow(), AvgCapMbps: c.BandwidthAvgCapMbps,
@@ -592,6 +593,7 @@ func serve(ctx context.Context, c *config.Config) error {
 	if err != nil {
 		return err
 	}
+	go srv.RunGate(ctx)
 	errc := make(chan error, 3)
 	go func() { errc <- srv.ServeTCP(ctx, ln) }()
 	if c.DNSListen != "" {
@@ -617,6 +619,15 @@ func serve(ctx context.Context, c *config.Config) error {
 		fmt.Fprintf(w, "# TYPE %s counter\n%s %d\n# TYPE %s counter\n%s %d\n# TYPE %s counter\n%s %d\n",
 			bytesIn, bytesIn, srv.BytesIn(), bytesOut, bytesOut, srv.BytesOut(),
 			sessions, sessions, srv.Sessions())
+		gs := srv.Gate().Snapshot()
+		gateOpen := metricName(prog(), "gate_open")
+		gateLoad := metricName(prog(), "load")
+		open := 0
+		if gs.Open {
+			open = 1
+		}
+		fmt.Fprintf(w, "# TYPE %s gauge\n%s %d\n# TYPE %s gauge\n%s %.3f\n",
+			gateOpen, gateOpen, open, gateLoad, gateLoad, gs.Load)
 		inBps, outBps := srv.BandwidthRates()
 		th := 0
 		if srv.BandwidthThrottled() {
@@ -667,13 +678,17 @@ func beatLoop(ctx context.Context, c *config.Config, priv ed25519.PrivateKey, sr
 		bytesIn := int64(srv.BytesIn())
 		bytesOut := int64(srv.BytesOut())
 		sessions := int64(srv.Sessions())
-		msg := []byte(fmt.Sprintf("beat|%s|%s|%d|%d|%d|%d|%d|%d",
-			c.RelayID, version, parked, active, bytesIn, bytesOut, sessions, ts))
+		gs := srv.Gate().Snapshot()
+		g := map[string]any{"open": gs.Open, "reason": gs.Reason, "members": int64(gs.Members),
+			"mbps": int64(gs.Mbps), "load_pm": int64(gs.Load * 1000)}
+		msg := []byte(fmt.Sprintf("beat|%s|%s|%d|%d|%d|%d|%d|%d|gate|%t|%s|%d|%d|%d",
+			c.RelayID, version, parked, active, bytesIn, bytesOut, sessions, ts,
+			gs.Open, gs.Reason, gs.Members, int64(gs.Mbps), int64(gs.Load*1000)))
 		sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, msg))
 		body, _ := json.Marshal(map[string]any{
 			"relay_id": c.RelayID, "public_key": pub, "version": version,
 			"parked": parked, "active": active,
-			"bytes_in": bytesIn, "bytes_out": bytesOut, "sessions": sessions,
+			"bytes_in": bytesIn, "bytes_out": bytesOut, "sessions": sessions, "gate": g,
 			"timestamp": ts, "signature": sig,
 		})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolved.JoinPath("/v1/relays/beat").String(), bytes.NewReader(body))

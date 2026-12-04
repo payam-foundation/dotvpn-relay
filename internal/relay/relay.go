@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/payam-foundation/dotvpn-wire/auth"
 	"github.com/payam-foundation/dotvpn-wire/dnscarrier"
 	"github.com/payam-foundation/dotvpn-wire/frame"
+	"github.com/payam-foundation/dotvpn-wire/gate"
 	"github.com/payam-foundation/dotvpn-wire/handshake"
 	"github.com/payam-foundation/dotvpn-wire/mimic"
 	"github.com/payam-foundation/dotvpn-wire/transport"
@@ -43,6 +45,11 @@ type Options struct {
 	MaxPoolPerNode, MaxPool int
 	// Bandwidth caps splice traffic only (not decoy). Optional.
 	Bandwidth BandwidthOpts
+	// MaxStreams and MaxMbps are manual guardrails: past them a classified
+	// client is told the relay is full. 0 means no manual cap. The automatic
+	// layer (connection-slot pressure) is always on.
+	MaxStreams int
+	MaxMbps    float64
 }
 
 // Server is a relay.
@@ -55,6 +62,8 @@ type Server struct {
 	sem     chan struct{}
 	frame   frame.Opts
 	bw      *Bandwidth
+	gate    *gate.Gate
+	nextID  atomic.Uint64
 
 	bytesIn  atomic.Uint64
 	bytesOut atomic.Uint64
@@ -87,6 +96,7 @@ func New(o Options) (*Server, error) {
 		sem:   make(chan struct{}, o.MaxConns),
 		frame: frame.Opts{Idle: reverse.DefaultIdle},
 		bw:    newBandwidth(o.Bandwidth),
+		gate:  gate.New(gate.Policy{MaxStreams: o.MaxStreams, MaxMbps: o.MaxMbps, Auto: true}),
 	}
 	s.poolKey = reverse.PoolKnockKey(s.pub)
 	s.mimic = &mimic.Server{KeysFn: s.keys}
@@ -98,6 +108,17 @@ func New(o Options) (*Server, error) {
 // is treated as any other visitor (it gets the decoy), never an error.
 func (s *Server) keys() [][]byte {
 	return append([][]byte{s.poolKey}, s.pool.keys()...)
+}
+
+// Gate is the relay's admission gate, for the heartbeat and metrics.
+func (s *Server) Gate() *gate.Gate { return s.gate }
+
+// RunGate samples host and slot pressure into the gate until ctx ends.
+func (s *Server) RunGate(ctx context.Context) {
+	gate.RunSampler(ctx, s.gate, gate.Source{
+		Bytes: func() uint64 { return s.bytesIn.Load() + s.bytesOut.Load() },
+		Conns: func() float64 { return float64(len(s.sem)) / float64(cap(s.sem)) },
+	})
 }
 
 // Parked is the number of idle node connections held.
@@ -178,7 +199,32 @@ func (s *Server) handleTCP(c net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	rel, err := s.admit()
+	if err != nil {
+		// The peer proved it holds this node's knock key, so it is a real
+		// client and may be told the relay is full (ADR-015).
+		s.refuse(conn, key)
+		return
+	}
+	defer rel()
 	s.splice(conn, id)
+}
+
+// admit takes a gate slot. A relay sees only ciphertext, so every spliced
+// session counts as its own member.
+func (s *Server) admit() (func(), error) {
+	return s.gate.Admit(strconv.FormatUint(s.nextID.Add(1), 10))
+}
+
+// refuse sends the signed full reply and closes. It then reads what the client
+// already sent, so closing does not reset the connection before the reply lands.
+func (s *Server) refuse(c net.Conn, knock []byte) {
+	defer c.Close()
+	if reverse.WriteFull(c, knock) != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.CopyN(io.Discard, c, 512)
 }
 
 // acceptPool authenticates a node and parks its connection. The node proves
@@ -279,6 +325,12 @@ func (s *Server) ServeDNS(ctx context.Context, pc net.PacketConn, zone string) e
 				_ = c.Close()
 				return
 			}
+			rel, err := s.admit()
+			if err != nil {
+				_ = c.Close() // the DNS carrier has no knock to sign a reply with
+				return
+			}
+			defer rel()
 			s.splice(c, id)
 		}()
 	}
