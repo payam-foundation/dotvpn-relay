@@ -30,6 +30,13 @@ go test -race -count=1 ./...
 
 Design notes: README.
 
+## CI
+
+- pull_request: test (pinned, main), security, cross, neutral, shellcheck, `pr-title`, `dco`. tag `v*`: release. schedule: weekly.
+- Required checks (exact names; renaming one needs a ruleset edit): `test (main)`, `test (pinned)`, `security`, `cross (linux/amd64)`, `cross (linux/arm64)`, `neutral`, `shellcheck`, `pr-title`, `dco`.
+- `main` is not re-tested on push; strict up-to-date merges make the PR run authoritative.
+- Lab: see CONTRIBUTING.md before dispatching.
+
 ## Flow
 
 Pull requests only, never push to `main`. PR title is a Conventional Commit, commits are signed off (`git commit -s`), merges are squash-only. Releases come from release-please. See `CONTRIBUTING.md`.

@@ -1,8 +1,9 @@
 name: ci
 
+# main is not re-tested on push: merges are squash-only and up to date with main
+# (ruleset), so the PR run already covered the same tree.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   schedule:
