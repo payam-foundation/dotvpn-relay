@@ -26,6 +26,14 @@ See the "Development" section of `README.md` for build and test commands. Run th
 
 `dotvpn-wire` releases first; dependants pin an exact wire tag in `go.mod` and Dependabot opens the bump PR.
 
+### CI
+
+Required checks (exact names; renaming one needs a ruleset edit): `test (main)`, `test (pinned)`, `security`, `cross (linux/amd64)`, `cross (linux/arm64)`, `neutral`, `shellcheck`, `pr-title`, `dco`.
+
+`main` is not re-tested on push, so the PR run is the only CI before a merge. Run `go vet ./... && go test -race -count=1 ./...` locally first and let CI confirm it.
+
+The lab does not run on PRs. When a change can affect it, run `make lab-docker PKGS="./suites/netns ./suites/leak"` in `dotvpn-lab` first, then dispatch once per branch: `gh workflow run lab -R payam-foundation/dotvpn-lab --ref <branch> -f node_ref=<sha>`. A dispatch costs about 12 min plus up to 40 min for `lab-linux`; a second dispatch on the same ref cancels the first.
+
 ### Side-by-side checkouts and worktrees
 
 `go.mod` never carries a `replace`. To work on several repos at once, keep them as siblings and put an untracked `go.work` in the parent directory:
