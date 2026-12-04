@@ -1,0 +1,21 @@
+table inet relay
+delete table inet relay
+table inet relay {
+	counter to_node {
+	}
+	counter from_node {
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		meta nfproto ipv6 fib daddr type local udp dport 51820 dnat ip6 to [2001:db8::7]:51820
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip6 daddr 2001:db8::7 udp dport 51820 ct status dnat masquerade
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ip6 daddr 2001:db8::7 udp dport 51820 ct state new,established,related counter name to_node accept
+		ip6 saddr 2001:db8::7 udp sport 51820 ct state established,related counter name from_node accept
+	}
+}

@@ -1,0 +1,21 @@
+table inet relay
+delete table inet relay
+table inet relay {
+	counter to_node {
+	}
+	counter from_node {
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		meta nfproto ipv4 fib daddr type local tcp dport 443 dnat ip to 203.0.113.7:443
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip daddr 203.0.113.7 tcp dport 443 ct status dnat masquerade
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ip daddr 203.0.113.7 tcp dport 443 ct state new,established,related counter name to_node accept
+		ip saddr 203.0.113.7 tcp sport 443 ct state established,related counter name from_node accept
+	}
+}

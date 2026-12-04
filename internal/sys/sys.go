@@ -181,3 +181,10 @@ func (f *Fake) Ran() []string {
 	}
 	return out
 }
+
+// Calls returns a copy of the recorded commands, safe while other goroutines run.
+func (f *Fake) Calls() []Cmd {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Cmd(nil), f.Cmds...)
+}

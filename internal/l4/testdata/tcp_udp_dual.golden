@@ -1,0 +1,33 @@
+table inet relay
+delete table inet relay
+table inet relay {
+	counter to_node {
+	}
+	counter from_node {
+	}
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		meta nfproto ipv4 fib daddr type local tcp dport 443 dnat ip to 203.0.113.7:443
+		meta nfproto ipv4 fib daddr type local udp dport 4443 dnat ip to 203.0.113.7:4443
+		meta nfproto ipv6 fib daddr type local tcp dport 443 dnat ip6 to [2001:db8::7]:443
+		meta nfproto ipv6 fib daddr type local udp dport 4443 dnat ip6 to [2001:db8::7]:4443
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip daddr 203.0.113.7 tcp dport 443 ct status dnat masquerade
+		ip daddr 203.0.113.7 udp dport 4443 ct status dnat masquerade
+		ip6 daddr 2001:db8::7 tcp dport 443 ct status dnat masquerade
+		ip6 daddr 2001:db8::7 udp dport 4443 ct status dnat masquerade
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ip daddr 203.0.113.7 tcp dport 443 ct state new,established,related counter name to_node accept
+		ip saddr 203.0.113.7 tcp sport 443 ct state established,related counter name from_node accept
+		ip daddr 203.0.113.7 udp dport 4443 ct state new,established,related counter name to_node accept
+		ip saddr 203.0.113.7 udp sport 4443 ct state established,related counter name from_node accept
+		ip6 daddr 2001:db8::7 tcp dport 443 ct state new,established,related counter name to_node accept
+		ip6 saddr 2001:db8::7 tcp sport 443 ct state established,related counter name from_node accept
+		ip6 daddr 2001:db8::7 udp dport 4443 ct state new,established,related counter name to_node accept
+		ip6 saddr 2001:db8::7 udp sport 4443 ct state established,related counter name from_node accept
+	}
+}
