@@ -36,13 +36,13 @@ jobs:
           fi
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, persist-credentials: false}
+        with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: payam-foundation/dotvpn-wire, ref: main, path: dotvpn-wire, persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: payam-foundation/dotvpn-core, ref: main, path: dotvpn-core, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
+        with: {repository: payam-foundation/dotvpn-node, ref: main, path: dotvpn-node, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: payam-foundation/dotvpn-client, ref: main, path: dotvpn-client, persist-credentials: false}
@@ -51,7 +51,7 @@ jobs:
         with:
           go-version-file: dotvpn-lab/go.mod
       - if: steps.scope.outputs.run == 'true'
-        run: go work init ./dotvpn-lab ./dotvpn-wire ./dotvpn-core ./dotvpn-relay ./dotvpn-client
+        run: go work init ./dotvpn-lab ./dotvpn-wire ./dotvpn-node ./dotvpn-relay ./dotvpn-client
       - if: steps.scope.outputs.run == 'true'
         name: fingerprint and censor suites
         working-directory: dotvpn-lab
