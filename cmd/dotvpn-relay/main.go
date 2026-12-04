@@ -560,9 +560,17 @@ func serve(ctx context.Context, c *config.Config) error {
 	// No access log: the default logger writes only static lifecycle lines.
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	decoyIdle, err := config.ParseIdle(c.DecoyIdle)
+	if err != nil {
+		return err
+	}
+	sessionIdle, err := config.ParseIdle(c.SessionIdle)
+	if err != nil {
+		return err
+	}
 	var fallback func(net.Conn)
 	if c.Decoy != "" {
-		fallback = relay.ForwardTo(c.Decoy)
+		fallback = relay.ForwardTo(c.Decoy, relay.IdleOr(decoyIdle, relay.DefaultDecoyIdle))
 	} else {
 		cert, err := tls.LoadX509KeyPair(c.TLSCert, c.TLSKey)
 		if err != nil {
@@ -575,7 +583,7 @@ func serve(ctx context.Context, c *config.Config) error {
 	srv, err := relay.New(relay.Options{
 		Identity: priv, Verifier: auth.NewVerifier(pubs...), Fallback: fallback,
 		MaxConns: c.MaxConns, MaxPoolPerNode: c.MaxPoolPerNode, MaxPool: c.MaxPool,
-		MaxStreams: c.MaxStreams, MaxMbps: c.MaxMbps,
+		MaxStreams: c.MaxStreams, MaxMbps: c.MaxMbps, SessionIdle: sessionIdle,
 		Bandwidth: relay.BandwidthOpts{
 			IngressMbps: c.BandwidthIngressMbps, EgressMbps: c.BandwidthEgressMbps,
 			AvgWindow: c.AvgWindow(), AvgCapMbps: c.BandwidthAvgCapMbps,

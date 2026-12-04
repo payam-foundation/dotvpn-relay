@@ -120,3 +120,17 @@ func TestLoadIgnoresRemovedKeys(t *testing.T) {
 		t.Fatal("unknown keys must still fail Load")
 	}
 }
+
+func TestParseIdle(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": 0, "0": -1, "2m": 2 * time.Minute, " 90s ": 90 * time.Second} {
+		got, err := ParseIdle(in)
+		if err != nil || got != want {
+			t.Errorf("ParseIdle(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"x", "-1s", "5"} {
+		if _, err := ParseIdle(bad); err == nil {
+			t.Errorf("ParseIdle(%q) accepted", bad)
+		}
+	}
+}

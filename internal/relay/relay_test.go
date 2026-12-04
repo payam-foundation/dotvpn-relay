@@ -58,7 +58,7 @@ func newRig(t *testing.T) *rig {
 		_, _ = io.WriteString(w, "decoy "+r.URL.Path)
 	}))
 	t.Cleanup(decoy.Close)
-	srv, err := New(Options{Identity: relayPriv, Verifier: auth.NewVerifier(ctlPub), Fallback: ForwardTo(decoy.Listener.Addr().String())})
+	srv, err := New(Options{Identity: relayPriv, Verifier: auth.NewVerifier(ctlPub), Fallback: ForwardTo(decoy.Listener.Addr().String(), 0)})
 	if err != nil {
 		t.Fatal(err)
 	}

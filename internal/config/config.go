@@ -76,6 +76,27 @@ type Config struct {
 	BandwidthAvgWindow    string  `yaml:"bandwidth_avg_window,omitempty"`
 	BandwidthAvgCapMbps   float64 `yaml:"bandwidth_avg_cap_mbps,omitempty"`
 	BandwidthThrottleMbps float64 `yaml:"bandwidth_throttle_mbps,omitempty"`
+	// DecoyIdle and SessionIdle are idle timeouts for decoy passthrough and
+	// spliced sessions (Go durations). Empty = built-in default (2m, 5m); "0" = off.
+	DecoyIdle   string `yaml:"decoy_idle,omitempty"`
+	SessionIdle string `yaml:"session_idle,omitempty"`
+}
+
+// ParseIdle turns an idle setting into a relay option: empty is 0 (default),
+// "0" is negative (off), else the duration.
+func ParseIdle(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%q must be a duration like 2m, or 0 to disable", s)
+	}
+	if d == 0 {
+		return -1, nil
+	}
+	return d, nil
 }
 
 // Defaults fills unset fields without overwriting user values, then migrates
@@ -136,6 +157,11 @@ func (c *Config) Validate() error {
 	}
 	if err := ValidateBeatMode(c.BeatMode); err != nil {
 		return err
+	}
+	for name, v := range map[string]string{"decoy_idle": c.DecoyIdle, "session_idle": c.SessionIdle} {
+		if _, err := ParseIdle(v); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 	}
 	if c.BandwidthIngressMbps < 0 || c.BandwidthEgressMbps < 0 {
 		return errors.New("bandwidth_*_mbps must be >= 0 (0 = unlimited)")
