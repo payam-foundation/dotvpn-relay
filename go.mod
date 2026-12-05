@@ -3,7 +3,7 @@ module github.com/payam-foundation/dotvpn-relay
 go 1.27.4
 
 require (
-	github.com/payam-foundation/dotvpn-wire v0.7.0
+	github.com/payam-foundation/dotvpn-wire v0.8.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
