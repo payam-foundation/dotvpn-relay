@@ -127,8 +127,11 @@ func TestReportOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back struct {
-		Mode   string
-		Checks []struct{ ID, Severity string }
+		Mode   string `json:"mode"`
+		Checks []struct {
+			ID       string `json:"id"`
+			Severity string `json:"severity"`
+		} `json:"checks"`
 	}
 	if err := json.Unmarshal(b.Bytes(), &back); err != nil {
 		t.Fatal(err)
