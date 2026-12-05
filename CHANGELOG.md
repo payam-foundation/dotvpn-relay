@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/payam-foundation/dotvpn-relay/compare/v0.11.0...v0.12.0) (2026-12-05)
+
+
+### Features
+
+* **relay:** dual-mode l7/l4/hybrid relay with setup, doctor, tune and uninstall ([#50](https://github.com/payam-foundation/dotvpn-relay/issues/50)) ([d4e3d9d](https://github.com/payam-foundation/dotvpn-relay/commit/d4e3d9d66fcbce7feabbd817bde03fffc8ac68b4))
+
 ## [0.11.0](https://github.com/payam-foundation/dotvpn-relay/compare/v0.10.0...v0.11.0) (2026-12-04)
 
 
