@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"net"
 	"os"
 	"time"
@@ -11,14 +13,19 @@ import (
 	"github.com/payam-foundation/dotvpn-relay/internal/doctor"
 	"github.com/payam-foundation/dotvpn-relay/internal/domaincheck"
 	"github.com/payam-foundation/dotvpn-relay/internal/host"
+	"github.com/payam-foundation/dotvpn-relay/internal/l4"
+	"github.com/payam-foundation/dotvpn-relay/internal/sys"
+	"github.com/payam-foundation/dotvpn-relay/internal/tune"
 )
 
 // doctorInputs gathers everything the doctor checks read: host facts, the
 // local unit and metrics endpoint, and the domain DNS/TLS report.
 func doctorInputs(ctx context.Context, c *config.Config) doctor.Inputs {
 	src := host.Real()
+	facts := host.Probe(ctx, src)
 	in := doctor.Inputs{
-		Facts:       host.Probe(ctx, src),
+		Mode:        config.NormalizeMode(c.Mode),
+		Facts:       facts,
 		Listen:      c.Listen,
 		DNSListen:   c.DNSListen,
 		Decoy:       c.Decoy,
@@ -35,6 +42,12 @@ func doctorInputs(ctx context.Context, c *config.Config) doctor.Inputs {
 			return conn.Close()
 		},
 	}
+	if c.HasL4() {
+		env := realL4Env()
+		in.Extra = append(in.Extra, func(ctx context.Context) []doctor.Check {
+			return l4Checks(ctx, c, facts, env, l4.TableName(prog()))
+		})
+	}
 	in.HealthzErr = pingHealthz(ctx, c.AdminListen)
 	if in.HealthzErr == nil {
 		in.Parked, in.Active, _, _, _, in.MetricsErr = fetchMetrics(ctx, c.AdminListen)
@@ -48,6 +61,7 @@ func doctorInputs(ctx context.Context, c *config.Config) doctor.Inputs {
 func cmdDoctor(ctx context.Context, args []string) error {
 	fs, cfg := flags("doctor")
 	asJSON := fs.Bool("json", false, "machine-readable report")
+	fix := fs.Bool("fix", false, "apply the safe host tuning (tune apply) for findings it resolves, then re-check")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -59,6 +73,17 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		return err
 	}
 	rep := doctor.Run(ctx, doctorInputs(ctx, c))
+	if *fix && rep.Tunable() {
+		if os.Geteuid() != 0 {
+			return errors.New("doctor --fix needs root")
+		}
+		cs := planTune(ctx, config.NormalizeMode(c.Mode), c.MaxConns)
+		if err := tune.Apply(ctx, &sys.Real{}, tune.PathsFor(prog()), cs); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "applied %d tune change(s); restart the service for LimitNOFILE\n", len(cs))
+		rep = doctor.Run(ctx, doctorInputs(ctx, c))
+	}
 	if *asJSON {
 		if err := rep.JSON(os.Stdout); err != nil {
 			return err

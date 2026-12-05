@@ -17,6 +17,9 @@ go test -race -count=1 ./...
 - Stores no secrets beyond its own identity key and control's public key; no static shared key (ADR-012, ADR-013). `control_url` is an optional override (empty → ctrl.dotvpn.org/api); `beat_mode` is the beat switch (ADR-014). Admin `enroll` defaults to no override + `disabled`. Community `register` stores the URL used and `beat_mode=normal`.
 - No access logs, no client IPs, no version banner, no domains or keys in errors or metrics.
 - Unauthenticated, invalid, replayed or probing connections are replayed byte for byte to the decoy, never closed or reset; timing stays uniform (ADR-015).
+- `mode` is `l7` (default), `l4` or `hybrid` (ADR-027). Mode constants live in `internal/config`; admin validates the same strings. Hybrid ports must not overlap; config load refuses it. ADR-015 holds in l7 only: l4 forwards probes to the node.
+- Every privileged action (nft, sysctl, systemd, file writes under `/etc` and `/usr`) goes through `internal/sys.Runner`. Tests use its fake; no code shells out or writes system files directly. `tune` and `uninstall` act only on what they recorded.
+- The nft table name derives from the program name (lowkey installs stay neutral); never hardcode it.
 - The built-in decoy is for tests. Production runs `-decoy` in front of a real web server (ADR-016).
 
 ## Shared rules
@@ -28,7 +31,9 @@ go test -race -count=1 ./...
 
 ## Docs
 
-Design notes: README.
+Design notes: README. Decision record: ADR-027 in `dotvpn-lab/docs/ADR.md`.
+
+Ops commands: `setup`, `doctor [-fix] [-json]`, `tune plan|apply|revert`, `uninstall [-yes]`. Layout: `internal/{sys,host,netprobe,doctor,tune,l4}`, commands in `cmd/dotvpn-relay`.
 
 ## CI
 

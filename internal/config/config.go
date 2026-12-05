@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,8 +30,37 @@ const (
 	BeatTelemetry    = "telemetry"    // 12h; telemetry only
 )
 
+// Relay modes. l7 is the userspace stealth relay (knock, decoy, splice); l4 is
+// the kernel fast path (nftables DNAT); hybrid runs l7 on TCP and l4 on a
+// separate UDP port.
+const (
+	ModeL7     = "l7"
+	ModeL4     = "l4"
+	ModeHybrid = "hybrid"
+)
+
+// L4 configures the kernel fast path (modes l4 and hybrid).
+type L4 struct {
+	// Target is the node's domain (or IP). A domain is re-resolved on
+	// ResolveInterval so a node IP change needs no relay edit.
+	Target string `yaml:"target,omitempty"`
+	// TCPPort and UDPPort are forwarded to the same port on the node (0 = off).
+	TCPPort int `yaml:"tcp_port,omitempty"`
+	UDPPort int `yaml:"udp_port,omitempty"`
+	// Devices enables flowtable offload on these interfaces.
+	Devices []string `yaml:"devices,omitempty"`
+	// ResolveInterval is a Go duration (default 1m, clamped to 10s..1h).
+	ResolveInterval string `yaml:"resolve_interval,omitempty"`
+	// RateMbps caps each forwarded direction; it disables flowtable offload.
+	RateMbps float64 `yaml:"rate_mbps,omitempty"`
+}
+
 // Config is the relay's YAML file.
 type Config struct {
+	// Mode is l7 (default), l4 or hybrid.
+	Mode string `yaml:"mode,omitempty"`
+	// L4 is read in modes l4 and hybrid.
+	L4 L4 `yaml:"l4,omitempty"`
 	// Listen is the public TCP address. Default ":443".
 	Listen string `yaml:"listen"`
 	// Domain is the hostname used as TLS SNI on :443 and as the DNS carrier
@@ -108,6 +140,7 @@ func (c *Config) Defaults() {
 	if c.AdminListen == "" {
 		c.AdminListen = "127.0.0.1:9101"
 	}
+	c.Mode = NormalizeMode(c.Mode)
 	c.migrateBeatMode()
 	if c.BeatMode == "" {
 		c.BeatMode = BeatDisabled
@@ -124,6 +157,21 @@ func (c *Config) migrateBeatMode() {
 	}
 }
 
+// NormalizeMode returns the canonical mode; empty is l7.
+func NormalizeMode(m string) string {
+	m = strings.ToLower(strings.TrimSpace(m))
+	if m == "" {
+		return ModeL7
+	}
+	return m
+}
+
+// HasL7 reports whether the userspace relay runs.
+func (c *Config) HasL7() bool { return c.Mode == "" || c.Mode == ModeL7 || c.Mode == ModeHybrid }
+
+// HasL4 reports whether the kernel path runs.
+func (c *Config) HasL4() bool { return c.Mode == ModeL4 || c.Mode == ModeHybrid }
+
 // CheckDomain is the hostname used for live DNS/TLS checks.
 func (c *Config) CheckDomain() string {
 	return strings.TrimSpace(c.Domain)
@@ -134,14 +182,28 @@ func (c *Config) Validate() error {
 	if err := loopback.Check(c.AdminListen); err != nil {
 		return fmt.Errorf("admin_listen: %w", err)
 	}
-	if (c.Decoy == "") == (c.TLSCert == "") {
-		return errors.New("set exactly one of decoy (host:port of a real TLS server) or tls_cert+tls_key")
+	switch NormalizeMode(c.Mode) {
+	case ModeL7, ModeL4, ModeHybrid:
+	default:
+		return fmt.Errorf("mode must be %s, %s or %s", ModeL7, ModeL4, ModeHybrid)
 	}
-	if (c.TLSCert == "") != (c.TLSKey == "") {
-		return errors.New("tls_cert and tls_key go together")
+	if c.HasL7() {
+		if (c.Decoy == "") == (c.TLSCert == "") {
+			return errors.New("set exactly one of decoy (host:port of a real TLS server) or tls_cert+tls_key")
+		}
+		if (c.TLSCert == "") != (c.TLSKey == "") {
+			return errors.New("tls_cert and tls_key go together")
+		}
+		if c.DNSListen != "" && strings.TrimSpace(c.Domain) == "" {
+			return errors.New("dns_listen requires domain (carrier zone)")
+		}
+	} else if c.DNSListen != "" {
+		return errors.New("dns_listen needs a userspace listener: not available in mode l4")
 	}
-	if c.DNSListen != "" && strings.TrimSpace(c.Domain) == "" {
-		return errors.New("dns_listen requires domain (carrier zone)")
+	if c.HasL4() {
+		if err := c.validateL4(); err != nil {
+			return err
+		}
 	}
 	if c.MaxConns < 0 {
 		return errors.New("max_conns must be >= 0 (0 keeps the default)")
@@ -181,6 +243,63 @@ func (c *Config) Validate() error {
 		return errors.New("bandwidth_avg_cap_mbps/throttle require bandwidth_avg_window")
 	}
 	return nil
+}
+
+var hostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+
+func (c *Config) validateL4() error {
+	l := c.L4
+	if l.Target == "" {
+		return errors.New("l4.target (the node's domain) is required in mode " + NormalizeMode(c.Mode))
+	}
+	if _, err := netip.ParseAddr(l.Target); err != nil && (len(l.Target) > 253 || !hostRE.MatchString(l.Target)) {
+		return errors.New("l4.target must be a hostname or IP without a port")
+	}
+	for name, p := range map[string]int{"tcp_port": l.TCPPort, "udp_port": l.UDPPort} {
+		if p < 0 || p > 65535 {
+			return fmt.Errorf("l4.%s out of range", name)
+		}
+	}
+	if l.TCPPort == 0 && l.UDPPort == 0 {
+		return errors.New("l4 needs tcp_port or udp_port")
+	}
+	if l.RateMbps < 0 {
+		return errors.New("l4.rate_mbps must be >= 0")
+	}
+	for _, d := range l.Devices {
+		if d == "" || len(d) > 15 || strings.ContainsAny(d, " \t\n;{},\"/") {
+			return fmt.Errorf("l4.devices: %q is not an interface name", d)
+		}
+	}
+	if l.ResolveInterval != "" {
+		if d, err := time.ParseDuration(l.ResolveInterval); err != nil || d <= 0 {
+			return errors.New("l4.resolve_interval must be a positive duration like 1m")
+		}
+	}
+	if NormalizeMode(c.Mode) == ModeHybrid {
+		if l.UDPPort == 0 {
+			return errors.New("hybrid needs l4.udp_port: the userspace relay owns TCP")
+		}
+		if l.TCPPort != 0 {
+			return errors.New("hybrid: l4.tcp_port would overlap the userspace listener; use l4.udp_port only")
+		}
+		if c.DNSListen != "" {
+			if p, ok := portOf(c.DNSListen); ok && p == l.UDPPort {
+				return fmt.Errorf("l4.udp_port %d overlaps dns_listen", p)
+			}
+		}
+	}
+	return nil
+}
+
+// portOf returns the port of a listen address like ":443" or "0.0.0.0:53".
+func portOf(addr string) (int, bool) {
+	i := strings.LastIndex(addr, ":")
+	if i < 0 {
+		return 0, false
+	}
+	p, err := strconv.Atoi(addr[i+1:])
+	return p, err == nil
 }
 
 // ValidateBeatMode accepts the known modes (empty is allowed before Defaults).

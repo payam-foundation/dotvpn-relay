@@ -49,7 +49,10 @@ const usage = `%[1]s %[2]s
   tui      interactive local ops console (default on a TTY)
   beat     set beat mode / control URL override (independent knobs)
   configure  set beat mode, control override, and bandwidth caps
-  doctor   local health checks (ports, decoy, disk, DNS)
+  setup    choose the relay mode (l7, l4, hybrid), write config, tune the host
+  doctor   local health checks (-json, -fix)
+  tune     plan, apply or revert host tuning
+  uninstall  remove this install completely (-yes, -dry-run)
   healthcheck  query the loopback health endpoint (container HEALTHCHECK)
   version  print version
 
@@ -77,7 +80,7 @@ func main() {
 		"init": cmdInit, "enroll": cmdEnroll, "register": cmdRegister, "run": cmdRun,
 		"profile": cmdProfile, "donate": cmdDonate, "undonate": cmdUndonate,
 		"status": cmdStatus, "tui": cmdTUI, "beat": cmdBeat, "configure": cmdConfigure,
-		"doctor": cmdDoctor, "healthcheck": cmdHealthcheck,
+		"doctor": cmdDoctor, "setup": cmdSetup, "tune": cmdTune, "uninstall": cmdUninstall, "healthcheck": cmdHealthcheck,
 		"version": func(context.Context, []string) error { fmt.Println(version); return nil },
 	}
 	run, ok := cmds[os.Args[1]]

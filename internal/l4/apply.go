@@ -25,7 +25,15 @@ func Apply(ctx context.Context, r sys.Runner, s Spec) error {
 	// Check first so a syntax or kernel-support problem never half-applies.
 	rules := Render(s)
 	if _, err := r.Run(ctx, nft(rules, "-c", "-f", "-")); err != nil {
-		return fmt.Errorf("l4: ruleset rejected: %w", err)
+		if !s.Offload() {
+			return fmt.Errorf("l4: ruleset rejected: %w", err)
+		}
+		// Offload is an optimisation: a kernel without nf_flow_table still forwards.
+		s.Devices = nil
+		rules = Render(s)
+		if _, err2 := r.Run(ctx, nft(rules, "-c", "-f", "-")); err2 != nil {
+			return fmt.Errorf("l4: ruleset rejected: %w", err2)
+		}
 	}
 	if _, err := r.Run(ctx, nft(rules, "-f", "-")); err != nil {
 		return fmt.Errorf("l4: apply: %w", err)

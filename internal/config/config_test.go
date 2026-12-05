@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,5 +133,70 @@ func TestParseIdle(t *testing.T) {
 		if _, err := ParseIdle(bad); err == nil {
 			t.Errorf("ParseIdle(%q) accepted", bad)
 		}
+	}
+}
+
+func TestModeValidation(t *testing.T) {
+	l7 := Config{Decoy: "127.0.0.1:8443"}
+	l4 := L4{Target: "node.example.org", TCPPort: 443}
+	cases := []struct {
+		name string
+		c    Config
+		bad  bool
+	}{
+		{"default is l7", l7, false},
+		{"explicit l7", Config{Mode: "l7", Decoy: "d:1"}, false},
+		{"unknown mode", Config{Mode: "l5", Decoy: "d:1"}, true},
+		{"l7 needs decoy", Config{Mode: "l7"}, true},
+		{"l4 needs no decoy", Config{Mode: "l4", L4: l4}, false},
+		{"l4 needs target", Config{Mode: "l4", L4: L4{TCPPort: 443}}, true},
+		{"l4 needs a port", Config{Mode: "l4", L4: L4{Target: "n.example"}}, true},
+		{"l4 target with port", Config{Mode: "l4", L4: L4{Target: "n.example:443", TCPPort: 443}}, true},
+		{"l4 ip target", Config{Mode: "l4", L4: L4{Target: "203.0.113.7", UDPPort: 4443}}, false},
+		{"l4 bad port", Config{Mode: "l4", L4: L4{Target: "n.example", TCPPort: 70000}}, true},
+		{"l4 bad device", Config{Mode: "l4", L4: L4{Target: "n.example", TCPPort: 443, Devices: []string{"eth0;x"}}}, true},
+		{"l4 bad interval", Config{Mode: "l4", L4: L4{Target: "n.example", TCPPort: 443, ResolveInterval: "soon"}}, true},
+		{"l4 rejects dns carrier", Config{Mode: "l4", DNSListen: ":53", Domain: "d.example", L4: l4}, true},
+		{"hybrid ok", Config{Mode: "hybrid", Decoy: "d:1", L4: L4{Target: "n.example", UDPPort: 4443}}, false},
+		{"hybrid tcp overlap", Config{Mode: "hybrid", Decoy: "d:1", L4: L4{Target: "n.example", TCPPort: 443, UDPPort: 4443}}, true},
+		{"hybrid needs udp", Config{Mode: "hybrid", Decoy: "d:1", L4: L4{Target: "n.example"}}, true},
+		{"hybrid udp overlaps dns", Config{Mode: "hybrid", Decoy: "d:1", DNSListen: ":53", Domain: "d.example", L4: L4{Target: "n.example", UDPPort: 53}}, true},
+		{"hybrid needs decoy", Config{Mode: "hybrid", L4: L4{Target: "n.example", UDPPort: 4443}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			c.Defaults()
+			if err := c.Validate(); (err != nil) != tc.bad {
+				t.Fatalf("err = %v, bad = %v", err, tc.bad)
+			}
+		})
+	}
+}
+
+func TestModeRoundTripAndOldConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	c := &Config{Mode: "hybrid", Decoy: "d:1", IdentityKey: "x", L4: L4{Target: "n.example", UDPPort: 4443, Devices: []string{"eth0"}}}
+	c.Defaults()
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil || got.Mode != "hybrid" || got.L4.UDPPort != 4443 || !got.HasL4() || !got.HasL7() {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// An l7 config must not grow l4 keys, so a rollback to an older binary still loads it.
+	l7 := &Config{Decoy: "d:1", IdentityKey: "x"}
+	l7.Defaults()
+	if err := Save(path, l7); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if strings.Contains(string(b), "l4:") {
+		t.Fatalf("l7 config carries l4 block:\n%s", b)
+	}
+	old, err := Load(path)
+	if err != nil || old.Mode != "l7" || old.HasL4() {
+		t.Fatalf("%+v %v", old, err)
 	}
 }

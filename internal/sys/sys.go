@@ -36,6 +36,8 @@ type Runner interface {
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte, perm os.FileMode) error
 	Remove(path string) error
+	// RemoveAll deletes path and everything under it; a missing path is fine.
+	RemoveAll(path string) error
 }
 
 // Action is one recorded side effect.
@@ -121,6 +123,15 @@ func (r *Real) Remove(path string) error {
 	return nil
 }
 
+// RemoveAll deletes path recursively; a missing path is not an error.
+func (r *Real) RemoveAll(path string) error {
+	r.record("remove", path)
+	if r.DryRun {
+		return nil
+	}
+	return os.RemoveAll(path)
+}
+
 // Fake is a Runner for tests: it records everything and answers commands from
 // Out and Err, keyed by the command's String().
 type Fake struct {
@@ -168,6 +179,18 @@ func (f *Fake) Remove(path string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.Files, path)
+	return nil
+}
+
+// RemoveAll deletes path and every in-memory file below it.
+func (f *Fake) RemoveAll(path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.Files {
+		if k == path || strings.HasPrefix(k, strings.TrimSuffix(path, "/")+"/") {
+			delete(f.Files, k)
+		}
+	}
 	return nil
 }
 

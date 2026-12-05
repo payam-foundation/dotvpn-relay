@@ -46,6 +46,48 @@ flowchart LR
     class peer,decoy,client ext
 ```
 
+### Modes: L7, L4, hybrid
+
+`mode` in the YAML (or `install.sh --mode`, or `setup`) picks how the relay forwards. Decision: [ADR-027](https://github.com/payam-foundation/dotvpn-lab/blob/main/docs/ADR.md).
+
+| | `l7` (default) | `l4` | `hybrid` |
+|---|---|---|---|
+| Forwarding | userspace splice, this document | kernel nftables DNAT + SNAT, no userspace data listener | l7 on TCP, l4 on the UDP carrier port |
+| Probe resistance | decoy replay, knock | none: probes reach the node | TCP yes, UDP no |
+| Survives IP block of the node | yes | yes | yes |
+| Relay host knows | its own identity, control's public key | the node's domain (public through the mirrors) | node's domain |
+| Cost | about 0.11% of a core per Mbps | near zero CPU; flowtable offload when the kernel has it | both |
+| Needs | a real decoy web server | `nft`, `CAP_NET_ADMIN`, `ip_forward` | both |
+
+L4 settings live under `l4:`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `l4.target` | required | Node domain (re-resolved, so a node IP change needs no relay edit) or IP. Loopback, unspecified and multicast IP targets are refused |
+| `l4.tcp_port` / `l4.udp_port` | 0 (off) | Ports forwarded to the same port on the node. In hybrid the TCP port must differ from `listen` |
+| `l4.devices` | unset | Interfaces for flowtable offload. A kernel without `nf_flow_table` falls back to plain forwarding |
+| `l4.resolve_interval` | `1m` | Re-resolution period, clamped to 10s..1h |
+| `l4.rate_mbps` | 0 | Per-direction cap; approximate, and it disables offload |
+
+In l4 the byte counters in `status` and the metric are a lower bound once offload is on, and `active` counts conntrack entries, not sessions. The relay only claims what the kernel reports.
+
+### Operations: setup, doctor, tune, uninstall
+
+Every command that touches the host goes through `internal/sys.Runner`, so each has a dry-run or plan step and each change is recorded.
+
+```sh
+sudo dotvpn-relay setup                  # wizard: probes the host, recommends a mode, writes config, applies tuning
+sudo dotvpn-relay setup -mode auto -intent dpi,hide -yes
+dotvpn-relay doctor [-json] [-fix]       # mode-aware checks; -fix applies only the safe tuning
+dotvpn-relay tune plan|apply|revert      # sysctls, LimitNOFILE, RPS; revert restores recorded previous values
+sudo dotvpn-relay uninstall [-yes] [-dry-run]
+```
+
+- `setup` recommends from host facts and local probes only (no third-party calls). Any blocker, such as a container without `CAP_NET_ADMIN`, forces `l7`. Naming DPI or probing in `-intent` also keeps `l7`.
+- `doctor` checks the active mode: l7 (decoy reachable, certificate, listen port, limits) or l4 (table present, forwarding on, target resolves and answers, offload state). Exit status is non-zero on a failure; `-json` is stable for scripts.
+- `tune apply` writes persistent drop-ins and a state file with each sysctl's previous value. `tune revert` undoes exactly that and nothing else.
+- `uninstall` removes the service, the `inet` table, recorded tuning, recorded firewall ports, files, config and the user. It prints the plan first and asks unless `-yes`. `install.sh --uninstall` calls it.
+
 ### Outside view and decoy
 
 Anything that is not a valid knock is byte-forwarded to the operator's real TLS server (`--decoy`). There is no silent close or reset on the probe path; timing stays uniform. The relay holds no client code, no admin UI, and no user accounts — only its identity key and control's public key.
@@ -179,6 +221,8 @@ Both default `--control` to domain `ctrl.dotvpn.org` (API at `https://ctrl.dotvp
 |---|---|---|
 | Native systemd | listen port (default 443) | 53 only with `--dns-carrier` / `dns_listen` (zone = `domain`) |
 | Docker Compose | `443:443/tcp` | uncomment `53:53/udp` when `dns_listen` is set (`dns_carrier` in catalog) |
+| `l4` | `l4.tcp_port` (kernel forward, nothing listens in the relay) | `l4.udp_port` (kernel forward) |
+| `hybrid` | listen port (userspace) and no overlap with `l4.tcp_port` | `l4.udp_port` (kernel forward) |
 | Admin/metrics | loopback only (default `127.0.0.1:9101`) | — |
 
 ### Lowkey install
@@ -220,6 +264,8 @@ That is about 0.11% of a core per Mbps, so a single core would pass roughly 900 
 | 1 vCPU, 512 MB | the port speed | RAM is not the limit |
 | 2 vCPU, 2 GB | the port speed | what the measurement above ran on |
 
+In `l4` the data path is the kernel: no userspace copy, and flowtable offload skips most of the stack, so the port speed is the limit. Not measured on a saturated link here; the lab netns suite proves forwarding, not throughput.
+
 Pick the relay by its bandwidth allowance and port speed, not CPU or RAM. Set `bandwidth_ingress_mbps`, `bandwidth_egress_mbps` and the average cap to the provider's allowance so the relay throttles itself before the provider does.
 
 ## Threat model
@@ -229,7 +275,9 @@ Pick the relay by its bandwidth allowance and port speed, not CPU or RAM. Set `b
 | Active probing: non-TLS bytes, wrong or missing SNI, partial hellos, bad or replayed knocks all get the decoy's answer. | Traffic-shape analysis: tunnelled traffic keeps its packet-size and timing profile; padding covers the handshake only. |
 | Relay seizure (curated): the host holds only its own identity and control's public key. Revoke it at control and enrol a new one. | Community register stores a `control_url` override; beats follow `beat_mode` (default `normal`). Curated default is no override + `disabled`. |
 | Replay: the knock cache and token expiry refuse replays; sessions have forward secrecy. | Hosting-provider netflow, payment identity and host connection tracking, which link a relay to its operator. |
-| Fingerprinting: the ClientHello matches current Chrome and replies match stock nginx on the tested host. | A censor that blocks the relay's address outright. Anything not yet captured from a real censored network. |
+| Fingerprinting: the ClientHello matches current Chrome and replies match stock nginx on the tested host. | A censor that blocks the relay's address outright. In `l4`, active probing and DPI of the forwarded flow (see ADR-027). Anything not yet captured from a real censored network. |
+
+In `l4` and the UDP side of `hybrid`, the first column does not apply to probing: a probe reaches the node, and there is no decoy or knock. L4 buys speed and resistance to IP blocking of the node, nothing against DPI. Use `l7` when that matters.
 
 The [lab](https://github.com/payam-foundation/dotvpn-lab#what-a-green-result-means) checks mechanisms against documented censor behaviour. It does not prove the relay works in any given country.
 

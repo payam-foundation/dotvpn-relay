@@ -254,8 +254,8 @@ func TestReconciler(t *testing.T) {
 	appliedCh := make(chan Spec, 8)
 	r := &Reconciler{
 		Runner: fk, Resolve: dns.resolve, Host: "node.example",
-		Base:     Spec{Table: "relay", TCPPort: 443},
-		Applied:  func(s Spec) { appliedCh <- s },
+		Base:    Spec{Table: "relay", TCPPort: 443},
+		Applied: func(s Spec) { appliedCh <- s },
 	}
 	r.fast = time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -322,4 +322,52 @@ func TestReconcilerRetriesAfterFailedApply(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestMonitorSamples(t *testing.T) {
+	f := &sys.Fake{Out: map[string]string{
+		"nft -j list counters table inet t": `{"nftables":[{"counter":{"name":"to_node","packets":3,"bytes":3000}},{"counter":{"name":"from_node","packets":2,"bytes":9000}}]}`,
+	}, Files: map[string][]byte{"/proc/sys/net/netfilter/nf_conntrack_count": []byte("7\n")}}
+	m := &Monitor{Runner: f, Table: "t", Interval: 5 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for m.Totals().BytesIn == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	got := m.Totals()
+	if got.BytesIn != 3000 || got.BytesOut != 9000 || got.Conntrack != 7 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// flowRejecter fails the dry check for any ruleset that has a flowtable, like a
+// kernel without nf_flow_table.
+type flowRejecter struct {
+	sys.Fake
+	applied []string
+}
+
+func (f *flowRejecter) Run(_ context.Context, c sys.Cmd) ([]byte, error) {
+	if len(c.Args) > 0 && c.Args[0] == "-c" && strings.Contains(c.Stdin, "flowtable") {
+		return nil, errors.New("no flowtable")
+	}
+	if c.Args[0] == "-f" {
+		f.applied = append(f.applied, c.Stdin)
+	}
+	return nil, nil
+}
+
+func TestApplyFallsBackWithoutFlowtable(t *testing.T) {
+	s := Spec{Table: "relay", TCPPort: 443, Targets: ips("203.0.113.7"), Devices: []string{"eth0"}}
+	f := &flowRejecter{}
+	if err := Apply(context.Background(), f, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.applied) != 1 || strings.Contains(f.applied[0], "flowtable") {
+		t.Fatalf("expected the ruleset without offload: %v", f.applied)
+	}
 }
