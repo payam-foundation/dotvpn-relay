@@ -43,14 +43,3 @@ func TestParseMetricsMissingParked(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
-
-func TestSplitHostPortDefault(t *testing.T) {
-	h, p, err := splitHostPortDefault(":443", "443")
-	if err != nil || h != "" || p != "443" {
-		t.Fatalf("got %q %q %v", h, p, err)
-	}
-	h, p, err = splitHostPortDefault("1.2.3.4:8443", "443")
-	if err != nil || h != "1.2.3.4" || p != "8443" {
-		t.Fatalf("got %q %q %v", h, p, err)
-	}
-}

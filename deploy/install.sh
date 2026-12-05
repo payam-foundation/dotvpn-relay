@@ -20,6 +20,13 @@
 #        --pin PIN          base64 SHA-256 SPKI pin for a self-signed control
 #        --decoy HOST:PORT  your real TLS web server (required unless --setup-decoy)
 #        --setup-decoy      guided system Caddy/nginx on loopback for --domain
+#        --mode MODE        auto|l7|l4|hybrid (default l7). l4 forwards in the kernel (nftables)
+#                           to --target; hybrid keeps TCP in userspace and forwards UDP.
+#                           auto asks \`setup\` to pick from this host and the threat model.
+#        --target DOMAIN    l4/hybrid: the node's domain (resolved continuously)
+#        --tcp-port N       l4: TCP port forwarded to the node (default 443)
+#        --udp-port N       l4/hybrid: UDP (WireGuard carrier) port forwarded to the node
+#        --intent LIST      auto: threat model, comma list of dpi,hide,throughput
 #        --listen ADDR      public listen address (host:port or :port; default PUBLIC_IP:443)
 #        --dns-carrier      enable the DNS carrier on :53 (zone = --domain; off by default)
 #        --require-dns      fail if --domain does not resolve to this host
@@ -47,7 +54,7 @@
 #        --no-swap          do not create swap (default in non-interactive)
 #        --setup-firewall   enable ufw (if present) and open relay ports
 #        --setup-fail2ban   install fail2ban with SSH jail only (not 443)
-#        --purge-firewall   with --uninstall, also remove ports this installer opened
+#        --purge-firewall   deprecated no-op: --uninstall always closes recorded ports
 #        --upgrade | --rollback | --uninstall | --no-start | --no-firewall
 # Prefer: download the script, inspect it, then run. Checksums authenticate the
 # binary only relative to checksums.txt; when cosign is installed (or
@@ -70,10 +77,11 @@ BEAT_MODE="" BEAT_MODE_SET=0 STORE_CONTROL=0
 BW_INGRESS="" BW_EGRESS="" BW_AVG_CAP="" BW_THROTTLE="" MAX_STREAMS="" MAX_MBPS=""
 LOWKEY=0 NAME="" QUIET=0
 VERSION=latest FROM_DIR="" TOKEN_STDIN=0 ACTION=install START=1 FIREWALL=1
-NONINTERACTIVE=0 PURGE_FW=0 LISTEN_SET=0 REGISTER_SET=0 CONTROL_SET=0
+NONINTERACTIVE=0 LISTEN_SET=0 REGISTER_SET=0 CONTROL_SET=0
 SETUP_DECOY=0 REQUIRE_DNS=0 INIT_ONLY=0
 FIX_RESOLVED=0 SKIP_DNS_CARRIER=0 CREATE_SWAP=0 NO_SWAP=0
 SETUP_FIREWALL=0 SETUP_FAIL2BAN=0
+MODE="" TARGET="" TCP_PORT="" UDP_PORT="" INTENT=""
 DECOY_SITE_ROOT=""
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -104,6 +112,11 @@ while [ $# -gt 0 ]; do
     --pin) need "$@"; PIN=$2; shift 2 ;;
     --decoy) need "$@"; DECOY=$2; shift 2 ;;
     --setup-decoy) SETUP_DECOY=1; shift ;;
+    --mode) need "$@"; MODE=$2; shift 2 ;;
+    --target) need "$@"; TARGET=$2; shift 2 ;;
+    --tcp-port) need "$@"; TCP_PORT=$2; shift 2 ;;
+    --udp-port) need "$@"; UDP_PORT=$2; shift 2 ;;
+    --intent) need "$@"; INTENT=$2; shift 2 ;;
     --listen) need "$@"; LISTEN=$2; LISTEN_SET=1; shift 2 ;;
     --require-dns) REQUIRE_DNS=1; shift ;;
     --init-only) INIT_ONLY=1; START=0; shift ;;
@@ -129,7 +142,7 @@ while [ $# -gt 0 ]; do
     --no-swap) NO_SWAP=1; shift ;;
     --setup-firewall) SETUP_FIREWALL=1; shift ;;
     --setup-fail2ban) SETUP_FAIL2BAN=1; shift ;;
-    --purge-firewall) PURGE_FW=1; shift ;;
+    --purge-firewall) warn "--purge-firewall is a no-op: uninstall always closes recorded ports"; shift ;;
     --upgrade) ACTION=upgrade; shift ;;
     --rollback) ACTION=rollback; shift ;;
     --uninstall) ACTION=uninstall; shift ;;
@@ -141,6 +154,14 @@ while [ $# -gt 0 ]; do
 done
 [ "$CREATE_SWAP" -eq 1 ] && [ "$NO_SWAP" -eq 1 ] && die "--create-swap and --no-swap conflict"
 [ "$FIX_RESOLVED" -eq 1 ] && [ "$SKIP_DNS_CARRIER" -eq 1 ] && die "--fix-resolved and --skip-dns-carrier conflict"
+case "$MODE" in
+  ""|auto|l7|l4|hybrid) ;;
+  *) die "invalid --mode: $MODE (want auto|l7|l4|hybrid)" ;;
+esac
+case "$MODE" in
+  l4|hybrid) [ -n "$TARGET" ] || die "--mode $MODE needs --target DOMAIN (the node)" ;;
+esac
+[ "$MODE" != l4 ] || [ "$DNS_CARRIER" -eq 0 ] || die "--dns-carrier needs a userspace listener: not available with --mode l4"
 
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo)"
 [ "$(uname -s)" = Linux ] || die "the installer supports Linux only"
@@ -400,8 +421,8 @@ print(d.get("name") or "")')
   {
     IFS= read -r p_addr
     IFS= read -r p_domain
-    IFS= read -r p_dns
-    IFS= read -r name
+    IFS= read -r p_dns || true
+    IFS= read -r name || true
   } <<< "$parsed"
   if [ -z "$p_addr" ] || [ -z "$p_domain" ]; then
     die "pending relay response missing addr/domain from $url"
@@ -508,16 +529,12 @@ check_dns_carrier() {
   [ "$DNS_CARRIER" -eq 0 ] || log "DNS carrier on (zone=$DOMAIN, UDP/53 free — protocol tunnel, not authoritative DNS)"
 }
 
-kb_avail() {
-  # Prefer POSIX -Pk (1024-byte blocks). -PM is GNU-only and missing on some images.
-  df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'
-}
-
 ensure_host_packages() {
   local miss=()
   command -v curl >/dev/null || miss+=(curl)
   command -v ss >/dev/null || miss+=(iproute2)
   command -v sha256sum >/dev/null || miss+=(coreutils)
+  case "$MODE" in auto|l4|hybrid) command -v nft >/dev/null || miss+=(nftables) ;; esac
   [ "${#miss[@]}" -eq 0 ] && return 0
   if command -v apt-get >/dev/null; then
     log "installing packages: ${miss[*]}"
@@ -569,6 +586,7 @@ maybe_setup_swap() {
 }
 
 check_listen_tcp_free() {
+  [ "$MODE" != l4 ] || return 0 # l4 has no userspace listener
   local port a=${LISTEN:-:443}
   port=${a##*:}
   port=${port:-443}
@@ -645,16 +663,8 @@ EOF
 }
 
 preflight_host() {
-  local mem_avail disk_root
+  # Disk, clock, sysctl and port health are the binary's `doctor`, run after install.
   ensure_host_packages
-  mem_avail=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
-  if [ "${mem_avail:-0}" -lt 262144 ]; then
-    warn "MemAvailable ${mem_avail:-0} kB is under ~256 MiB"
-  fi
-  disk_root=$(kb_avail / || echo 0)
-  if [ "${disk_root:-0}" -lt 524288 ]; then
-    die "less than ~512 MiB free on / (${disk_root:-0} kB)"
-  fi
   maybe_setup_swap
   check_listen_tcp_free
   maybe_setup_firewall
@@ -1068,6 +1078,7 @@ ensure_user() {
 }
 
 check_decoy() {
+  [ "$MODE" != l4 ] || return 0 # l4 has no userspace listener and no decoy
   [ -n "$DECOY" ] || die "--decoy HOST:PORT is required: point it at your real TLS web server (ADR-016), or pass --setup-decoy"
   printf '%s' "$DECOY" | grep -Eq '^([^:[:space:]]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5}$' || die "--decoy must be HOST:PORT"
   decoy_host_port
@@ -1095,6 +1106,9 @@ pick_admin_port() {
 
 write_unit() {
   local desc="dotvpn relay" extra="" run_flags="-config $CONF"
+  local caps="CAP_NET_BIND_SERVICE" families="AF_INET AF_INET6 AF_UNIX"
+  # l4/hybrid program nftables through netlink: the only extra privilege they get.
+  case "$MODE" in l4|hybrid) caps="CAP_NET_BIND_SERVICE CAP_NET_ADMIN"; families="$families AF_NETLINK" ;; esac
   [ "$LOWKEY" -eq 1 ] && desc="$NAME"
   [ "$QUIET" -eq 1 ] && extra="LogLevelMax=warning"
   cat >"$UNIT_FILE" <<EOF
@@ -1110,8 +1124,8 @@ ExecStart=$BIN run $run_flags
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=$caps
+CapabilityBoundingSet=$caps
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -1123,7 +1137,7 @@ ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=$families
 RestrictNamespaces=true
 RestrictSUIDSGID=true
 RemoveIPC=true
@@ -1143,40 +1157,38 @@ EOF
 
 open_ports() {
   [ "$FIREWALL" -eq 1 ] || return 0
-  local port=${LISTEN##*:}
-  port=${port:-443}
-  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "$port/tcp" >/dev/null
-    [ "$DNS_CARRIER" -eq 1 ] && ufw allow 53/udp >/dev/null
-    { printf '%s\n' "$port/tcp"; [ "$DNS_CARRIER" -ne 1 ] || echo 53/udp; } >"$CONF_DIR/firewall.ports"
-    log "opened $port/tcp$([ "$DNS_CARRIER" -eq 1 ] && echo ' and 53/udp') in ufw (uninstall keeps rules unless --purge-firewall)"
-  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd -q --permanent --add-port="$port/tcp" && { [ "$DNS_CARRIER" -ne 1 ] || firewall-cmd -q --permanent --add-port=53/udp; } && firewall-cmd -q --reload
-    { printf '%s\n' "$port/tcp"; [ "$DNS_CARRIER" -ne 1 ] || echo 53/udp; } >"$CONF_DIR/firewall.ports"
-    log "opened $port/tcp$([ "$DNS_CARRIER" -eq 1 ] && echo ' and 53/udp') in firewalld (uninstall keeps rules unless --purge-firewall)"
+  local ports=() p
+  case "$MODE" in
+    l4)
+      p=$(conf_port tcp_port); [ -z "$p" ] || ports+=("$p/tcp")
+      p=$(conf_port udp_port); [ -z "$p" ] || ports+=("$p/udp") ;;
+    hybrid)
+      ports+=("$(listen_port)/tcp")
+      p=$(conf_port udp_port); [ -z "$p" ] || ports+=("$p/udp") ;;
+    *) ports+=("$(listen_port)/tcp") ;;
+  esac
+  [ "$DNS_CARRIER" -ne 1 ] || ports+=(53/udp)
+  [ "${#ports[@]}" -gt 0 ] || return 0
+  local fw=""
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then fw=ufw
+  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then fw=firewalld
   else
-    warn "no active ufw/firewalld: ensure $port/tcp$([ "$DNS_CARRIER" -eq 1 ] && echo ' and 53/udp') are reachable on the host/provider firewall"
+    warn "no active ufw/firewalld: ensure ${ports[*]} are reachable on the host/provider firewall"
+    return 0
   fi
-}
-
-purge_firewall() {
-  local ports_file="$CONF_DIR/firewall.ports" p
-  [ -f "$ports_file" ] || { warn "no $ports_file: nothing to purge"; return 0; }
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    if command -v ufw >/dev/null; then ufw delete allow "$p" >/dev/null 2>&1 || true; fi
-    if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-      firewall-cmd -q --permanent --remove-port="$p" || true
-    fi
-  done <"$ports_file"
-  if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd -q --reload || true
-  fi
-  log "purged firewall ports listed in $ports_file"
+  for p in "${ports[@]}"; do
+    if [ "$fw" = ufw ]; then ufw allow "$p" >/dev/null; else firewall-cmd -q --permanent --add-port="$p"; fi
+  done
+  [ "$fw" = ufw ] || firewall-cmd -q --reload
+  # uninstall closes exactly these.
+  printf '%s\n' "${ports[@]}" >"$CONF_DIR/firewall.ports"
+  log "opened ${ports[*]} in $fw (uninstall closes them)"
 }
 
 do_init() {
   if [ -f "$CONF" ]; then log "keeping existing $CONF"; return; fi
+  # l4 has no decoy: setup writes its config (and identity) itself.
+  [ "$MODE" != l4 ] || return 0
   local args=(init -config "$CONF" -decoy "$DECOY")
   [ -n "$LISTEN" ] && args+=(-listen "$LISTEN")
   [ -n "$DOMAIN" ] && args+=(-domain "$DOMAIN")
@@ -1184,6 +1196,27 @@ do_init() {
   [ "$LOWKEY" -eq 1 ] && args+=(-admin-listen "127.0.0.1:$(pick_admin_port)")
   "$BIN" "${args[@]}"
   fix_conf_owner
+}
+
+# do_setup lets the binary decide and record the mode, write the l4 section and
+# apply host tuning. The mode checks live in the binary (`setup`, `doctor`), not here.
+do_setup() {
+  local args=(setup -config "$CONF" -yes -mode "${MODE:-l7}")
+  [ -n "$INTENT" ] && args+=(-intent "$INTENT")
+  [ -n "$TARGET" ] && args+=(-target "$TARGET")
+  [ -n "$TCP_PORT" ] && args+=(-tcp-port "$TCP_PORT")
+  [ -n "$UDP_PORT" ] && args+=(-udp-port "$UDP_PORT")
+  [ "$MODE" = l4 ] && [ -n "$DECOY" ] && args+=(-decoy "$DECOY")
+  [ "$MODE" = l4 ] && [ -n "$DOMAIN" ] && args+=(-domain "$DOMAIN")
+  "$BIN" "${args[@]}"
+  fix_conf_owner
+  MODE=$(awk '/^mode:/ {print $2; exit}' "$CONF")
+  MODE=${MODE:-l7}
+}
+
+# conf_port KEY reads a port from the config's l4 section ("" when unset).
+conf_port() {
+  awk -v k="$1:" '$1==k {print $2; exit}' "$CONF"
 }
 
 # enroll rewrites the config by atomic rename, so ownership must be restored after it.
@@ -1316,6 +1349,9 @@ audit() {
 }
 
 remove_install() {
+  # The binary owns teardown once it is installed; this fallback covers a
+  # failure before that (no binary, nothing but possibly a unit/user).
+  if [ -x "$BIN" ] && "$BIN" uninstall -yes >/dev/null 2>&1; then return 0; fi
   systemctl disable --now "$NAME.service" 2>/dev/null || true
   rm -f "$UNIT_FILE" "$BIN" "$BIN.prev" "$BIN.new"
   if [ "$NAME" = "dotvpn-relay" ] && [ -L /usr/local/bin/dvrelay ]; then
@@ -1332,13 +1368,10 @@ remove_install() {
 case "$ACTION" in
   uninstall)
     [ -f "$UNIT_FILE" ] || [ -d "$CONF_DIR" ] || id "$NAME" >/dev/null 2>&1 || die "no install named $NAME"
-    if [ "$PURGE_FW" -eq 1 ]; then purge_firewall; fi
-    remove_install
-    if [ "$PURGE_FW" -eq 1 ]; then
-      log "removed $NAME and purged recorded firewall ports. Revoke the relay at control (DELETE /v1/admin/relays/{id})."
-    else
-      log "removed $NAME: unit, binary, config and identity key, user. Revoke the relay at control (DELETE /v1/admin/relays/{id}). Firewall rules remain unless you re-run with --purge-firewall before uninstall (ports file is removed with config)."
-    fi
+    # The binary owns teardown (service, nft table, tuning, firewall, files, user).
+    if [ -x "$BIN" ]; then "$BIN" uninstall -yes || die "uninstall failed; see above"
+    else remove_install; fi
+    log "removed $NAME. Revoke the relay at control (DELETE /v1/admin/relays/{id})."
     exit 0 ;;
   rollback)
     [ -f "$BIN.prev" ] || die "no previous version at $BIN.prev"
@@ -1398,6 +1431,7 @@ ROLLBACK=1
 trap '[ "$ROLLBACK" -eq 0 ] || { warn "install failed: removing what it created"; remove_install; }' EXIT
 ensure_user
 do_init
+do_setup
 do_enroll
 write_unit
 open_ports

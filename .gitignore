@@ -14,3 +14,4 @@ coverage.out
 .vitest/
 !.env.example
 !.env.*.example
+/cmd/dotvpn-relay/dotvpn-relay

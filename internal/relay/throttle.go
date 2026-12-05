@@ -93,7 +93,16 @@ func (l *limiter) wait(ctx context.Context, n int) error {
 	}
 }
 
-// Bandwidth tracks caps, rolling average, and throttle state for metrics/TUI.
+// bwTick is how often the sampler reads the relay's byte counters.
+const bwTick = time.Second
+
+// minAvgSpan is the least history the soft cap needs before it may engage, so
+// the first burst after start is not mistaken for a sustained average.
+const minAvgSpan = time.Minute
+
+// Bandwidth holds the caps, the throttle state and the aggregate rates. One
+// sampler goroutine (run) turns the relay's lifetime byte counters into rates
+// and the rolling average; sessions only add to those counters.
 type Bandwidth struct {
 	ingress, egress *limiter
 	cfgIngress      float64
@@ -102,11 +111,15 @@ type Bandwidth struct {
 	avgCap          float64
 	throttleMbps    float64
 
-	mu        sync.Mutex
-	samples   []bwSample
 	throttled atomic.Bool
-	inRate    atomic.Uint64 // recent bytes/sec estimate
+	inRate    atomic.Uint64 // bytes/sec over the last tick, all sessions
 	outRate   atomic.Uint64
+
+	mu   sync.Mutex
+	ring []bwSample // fixed ring over avgWindow, oldest at head once full
+	head int
+	n    int
+	prev bwSample
 }
 
 type bwSample struct {
@@ -116,7 +129,7 @@ type bwSample struct {
 }
 
 func newBandwidth(o BandwidthOpts) *Bandwidth {
-	return &Bandwidth{
+	b := &Bandwidth{
 		ingress:      newLimiter(o.IngressMbps),
 		egress:       newLimiter(o.EgressMbps),
 		cfgIngress:   o.IngressMbps,
@@ -125,63 +138,65 @@ func newBandwidth(o BandwidthOpts) *Bandwidth {
 		avgCap:       o.AvgCapMbps,
 		throttleMbps: o.ThrottleMbps,
 	}
+	if b.softCap() {
+		b.ring = make([]bwSample, int(o.AvgWindow/bwTick)+1)
+	}
+	return b
+}
+
+func (b *Bandwidth) softCap() bool {
+	return b.avgWindow > 0 && b.avgCap > 0 && b.throttleMbps > 0
 }
 
 // enabled is true when any hard or soft cap is configured.
 func (b *Bandwidth) enabled() bool {
-	return b != nil && (b.cfgIngress > 0 || b.cfgEgress > 0 ||
-		(b.avgWindow > 0 && b.avgCap > 0 && b.throttleMbps > 0))
+	return b != nil && (b.cfgIngress > 0 || b.cfgEgress > 0 || b.softCap())
 }
 
-// startAvg runs the rolling-average soft-cap loop until ctx ends.
-func (b *Bandwidth) startAvg(ctx context.Context) {
-	if b == nil || b.avgWindow <= 0 || b.avgCap <= 0 || b.throttleMbps <= 0 {
+// run samples counters every bwTick until ctx ends. counters returns lifetime
+// bytes toward the node (in) and toward the client (out).
+func (b *Bandwidth) run(ctx context.Context, counters func() (in, out uint64)) {
+	if b == nil {
 		return
 	}
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(bwTick)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			b.recomputeAvg()
+		case now := <-t.C:
+			in, out := counters()
+			b.sample(now, in, out)
 		}
 	}
 }
 
-func (b *Bandwidth) note(in, out uint64) {
-	if b == nil || b.avgWindow <= 0 {
-		return
-	}
+// sample folds one counter reading into the aggregate rates and, when a soft
+// cap is set, the rolling average. Counters are monotonic.
+func (b *Bandwidth) sample(now time.Time, in, out uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := time.Now()
-	b.samples = append(b.samples, bwSample{at: now, in: in, out: out})
-	cut := now.Add(-b.avgWindow)
-	i := 0
-	for i < len(b.samples) && b.samples[i].at.Before(cut) {
-		i++
+	if dt := now.Sub(b.prev.at).Seconds(); !b.prev.at.IsZero() && dt > 0 && in >= b.prev.in && out >= b.prev.out {
+		b.inRate.Store(uint64(float64(in-b.prev.in) / dt))
+		b.outRate.Store(uint64(float64(out-b.prev.out) / dt))
 	}
-	if i > 0 {
-		b.samples = append([]bwSample{}, b.samples[i:]...)
-	}
-}
-
-func (b *Bandwidth) recomputeAvg() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.samples) < 2 {
-		b.applyThrottle(false)
+	b.prev = bwSample{at: now, in: in, out: out}
+	if b.ring == nil {
 		return
 	}
-	first, last := b.samples[0], b.samples[len(b.samples)-1]
-	sec := last.at.Sub(first.at).Seconds()
-	if sec < 1 {
+	b.ring[(b.head+b.n)%len(b.ring)] = b.prev
+	if b.n < len(b.ring) {
+		b.n++
+	} else {
+		b.head = (b.head + 1) % len(b.ring)
+	}
+	first := b.ring[b.head]
+	span := now.Sub(first.at)
+	if span < min(b.avgWindow, minAvgSpan) {
 		return
 	}
-	bytes := float64((last.in - first.in) + (last.out - first.out))
-	mbps := bytes * 8 / sec / 1e6
+	mbps := float64((in-first.in)+(out-first.out)) * 8 / span.Seconds() / 1e6
 	b.applyThrottle(mbps > b.avgCap)
 }
 
@@ -239,9 +254,6 @@ type throttledConn struct {
 	bw            *Bandwidth
 	read, written *atomic.Uint64
 	ctx           context.Context
-	lastNote      time.Time
-	windowIn      uint64
-	windowOut     uint64
 }
 
 func (c *throttledConn) Read(p []byte) (int, error) {
@@ -249,7 +261,6 @@ func (c *throttledConn) Read(p []byte) (int, error) {
 	if n > 0 {
 		c.read.Add(uint64(n))
 		_ = c.bw.waitIn(c.ctx, n)
-		c.track(uint64(n), 0)
 	}
 	return n, err
 }
@@ -261,32 +272,8 @@ func (c *throttledConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
 		c.written.Add(uint64(n))
-		c.track(0, uint64(n))
 	}
 	return n, err
-}
-
-func (c *throttledConn) track(in, out uint64) {
-	c.windowIn += in
-	c.windowOut += out
-	now := time.Now()
-	if c.lastNote.IsZero() {
-		c.lastNote = now
-		return
-	}
-	if now.Sub(c.lastNote) < time.Second {
-		return
-	}
-	sec := now.Sub(c.lastNote).Seconds()
-	if sec > 0 {
-		c.bw.inRate.Store(uint64(float64(c.windowIn) / sec))
-		c.bw.outRate.Store(uint64(float64(c.windowOut) / sec))
-	}
-	totalIn := c.read.Load()
-	totalOut := c.written.Load()
-	c.bw.note(totalIn, totalOut)
-	c.windowIn, c.windowOut = 0, 0
-	c.lastNote = now
 }
 
 var _ io.ReadWriter = (*throttledConn)(nil)

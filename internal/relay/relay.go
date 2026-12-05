@@ -50,6 +50,28 @@ type Options struct {
 	// layer (connection-slot pressure) is always on.
 	MaxStreams int
 	MaxMbps    float64
+	// SessionIdle closes a spliced client session after this long without a
+	// byte in either direction. 0 means DefaultSessionIdle, negative disables.
+	// Parked tunnels pad and keep alive on a jittered timer (ADR-015), so
+	// keep it well above their interval.
+	SessionIdle time.Duration
+}
+
+// Idle defaults. The decoy default sits above nginx's 75s keepalive_timeout.
+const (
+	DefaultSessionIdle = 5 * time.Minute
+	DefaultDecoyIdle   = 120 * time.Second
+)
+
+// IdleOr resolves an idle option: 0 is def, negative is disabled (0).
+func IdleOr(v, def time.Duration) time.Duration {
+	switch {
+	case v == 0:
+		return def
+	case v < 0:
+		return 0
+	}
+	return v
 }
 
 // Server is a relay.
@@ -121,6 +143,12 @@ func (s *Server) RunGate(ctx context.Context) {
 	})
 }
 
+// RunBandwidth samples the byte counters into the aggregate rates and the
+// rolling-average soft cap until ctx ends.
+func (s *Server) RunBandwidth(ctx context.Context) {
+	s.bw.run(ctx, func() (uint64, uint64) { return s.bytesIn.Load(), s.bytesOut.Load() })
+}
+
 // Parked is the number of idle node connections held.
 func (s *Server) Parked() int { return s.pool.count() }
 
@@ -144,7 +172,6 @@ func (s *Server) BandwidthRates() (inBps, outBps uint64) { return s.bw.Rates() }
 
 // ServeTCP accepts until ctx ends or ln fails.
 func (s *Server) ServeTCP(ctx context.Context, ln net.Listener) error {
-	go s.bw.startAvg(ctx)
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	for {
 		c, err := ln.Accept()
@@ -265,7 +292,7 @@ func (s *Server) splice(client net.Conn, nodeID string) {
 			ctx: context.Background(),
 		}
 	}
-	transport.Splice(c, p)
+	transport.SpliceIdle(c, p, transport.SpliceOpts{Idle: IdleOr(s.o.SessionIdle, DefaultSessionIdle)})
 }
 
 // countingConn tallies Read/Write bytes into atomics (client→node = in).

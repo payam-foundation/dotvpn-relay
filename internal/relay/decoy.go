@@ -18,15 +18,17 @@ import (
 
 // ForwardTo relays unauthenticated connections byte for byte to addr, a real
 // TLS server (a stock nginx on the same host, or any site). Content, timing
-// and fingerprint are the real server's own.
-func ForwardTo(addr string) func(net.Conn) {
+// and fingerprint are the real server's own. idle closes a connection that
+// moved no byte for that long; it must stay above the real server's keepalive
+// (nginx: 75s) so the relay never cuts earlier than the site would. 0 = never.
+func ForwardTo(addr string, idle time.Duration) func(net.Conn) {
 	return func(c net.Conn) {
 		d, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			_ = c.Close()
 			return
 		}
-		transport.Splice(c, d)
+		transport.SpliceIdle(c, d, transport.SpliceOpts{Idle: idle})
 	}
 }
 
