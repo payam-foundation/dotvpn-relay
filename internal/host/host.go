@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -247,7 +248,7 @@ func (s Source) nics() []NIC {
 		}
 		base := path.Join("sys/class/net", name)
 		n := NIC{Name: name, SpeedMbps: -1, Default: name == def}
-		if sp := s.num(path.Join(base, "speed")); sp > 0 {
+		if sp := s.num(path.Join(base, "speed")); sp > 0 && sp <= math.MaxInt32 {
 			n.SpeedMbps = int(sp)
 		}
 		qs, _ := fs.Glob(s.FS, path.Join(base, "queues/rx-*"))
