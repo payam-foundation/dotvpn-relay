@@ -48,7 +48,7 @@ flowchart LR
 
 ### Modes: L7, L4, hybrid
 
-`mode` in the YAML (or `install.sh --mode`, or `setup`) picks how the relay forwards. Decision: [ADR-027](https://github.com/payam-foundation/dotvpn-lab/blob/main/docs/ADR.md).
+`mode` in the YAML (or `install.sh --mode`, or `setup`) picks how the relay forwards. Decision: [ADR-028](https://github.com/payam-foundation/dotvpn-lab/blob/main/docs/ADR.md).
 
 | | `l7` (default) | `l4` | `hybrid` |
 |---|---|---|---|
@@ -275,7 +275,7 @@ Pick the relay by its bandwidth allowance and port speed, not CPU or RAM. Set `b
 | Active probing: non-TLS bytes, wrong or missing SNI, partial hellos, bad or replayed knocks all get the decoy's answer. | Traffic-shape analysis: tunnelled traffic keeps its packet-size and timing profile; padding covers the handshake only. |
 | Relay seizure (curated): the host holds only its own identity and control's public key. Revoke it at control and enrol a new one. | Community register stores a `control_url` override; beats follow `beat_mode` (default `normal`). Curated default is no override + `disabled`. |
 | Replay: the knock cache and token expiry refuse replays; sessions have forward secrecy. | Hosting-provider netflow, payment identity and host connection tracking, which link a relay to its operator. |
-| Fingerprinting: the ClientHello matches current Chrome and replies match stock nginx on the tested host. | A censor that blocks the relay's address outright. In `l4`, active probing and DPI of the forwarded flow (see ADR-027). Anything not yet captured from a real censored network. |
+| Fingerprinting: the ClientHello matches current Chrome and replies match stock nginx on the tested host. | A censor that blocks the relay's address outright. In `l4`, active probing and DPI of the forwarded flow (see ADR-028). Anything not yet captured from a real censored network. |
 
 In `l4` and the UDP side of `hybrid`, the first column does not apply to probing: a probe reaches the node, and there is no decoy or knock. L4 buys speed and resistance to IP blocking of the node, nothing against DPI. Use `l7` when that matters.
 
