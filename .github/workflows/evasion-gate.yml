@@ -4,7 +4,7 @@ name: evasion-gate
 # webtunnel, usque, smux) as its own PR. A bump there can change the ClientHello,
 # QUIC or tunnel shape without breaking a unit test, so such PRs must also pass
 # the dotvpn-lab fingerprint and censor suites before merge.
-# Dependabot PRs cannot read repository secrets: add CI_TOKEN as a Dependabot secret.
+# Dependabot uses org Dependabot secret DOTVPN_CI_TOKEN (Actions secrets are separate).
 
 on:
   pull_request:
@@ -36,13 +36,13 @@ jobs:
           fi
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
+        with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, token: "${{ secrets.DOTVPN_CI_TOKEN }}", persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: payam-foundation/dotvpn-wire, ref: main, path: dotvpn-wire, persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: payam-foundation/dotvpn-node, ref: main, path: dotvpn-node, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
+        with: {repository: payam-foundation/dotvpn-node, ref: main, path: dotvpn-node, token: "${{ secrets.DOTVPN_CI_TOKEN }}", persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: payam-foundation/dotvpn-client, ref: main, path: dotvpn-client, persist-credentials: false}
