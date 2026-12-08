@@ -26,6 +26,14 @@ See the "Development" section of `README.md` for build and test commands. Run th
 
 `dotvpn-wire` releases first; dependants pin an exact wire tag in `go.mod` and Dependabot opens the bump PR.
 
+## Release notes
+
+Feature and fix PRs must include a `## Release notes` section (or `none`).
+When release-please opens `chore(main): release X.Y.Z`, edit `CHANGELOG.md` on
+that PR before merge: rewrite squash titles into clear Added/Changed/Fixed
+bullets and Upgrade notes (Stalwart-style). Do not hand-create tags; do not
+open many parallel micro-PRs on the same files just to inflate the changelog.
+
 ### CI
 
 Required checks (exact names; renaming one needs a ruleset edit): `test (main)`, `test (pinned)`, `security`, `cross (linux/amd64)`, `cross (linux/arm64)`, `neutral`, `shellcheck`, `pr-title`, `dco`.
@@ -50,6 +58,13 @@ git worktree remove ../.worktrees/<repo>/<slug>   # after the PR merges
 ```
 
 Inside a worktree the parent `go.work` does not list it, so run Go there with `GOWORK=off` (the pinned wire tag) or create a task-local `go.work` listing the worktrees you need.
+
+
+### Dependabot and private lab
+
+`evasion-gate` clones private `dotvpn-lab`. Add repository secret `CI_TOKEN` under
+**Settings → Secrets and variables → Dependabot** (same PAT used for release-please)
+so Dependabot PRs can run the gate. Without it, Dependabot evasion runs fail to clone lab.
 
 ## Licence of contributions
 
