@@ -45,3 +45,7 @@ Ops commands: `setup`, `doctor [-fix] [-json]`, `tune plan|apply|revert`, `unins
 ## Flow
 
 Pull requests only, never push to `main`. PR title is a Conventional Commit, commits are signed off (`git commit -s`), merges are squash-only. Releases come from release-please. See `CONTRIBUTING.md`.
+
+## Release notes
+
+PRs include a `## Release notes` section (or `none`). Before merging a release-please PR, curate `CHANGELOG.md` into Added/Changed/Fixed and Upgrade notes. Never hand-tag. 
