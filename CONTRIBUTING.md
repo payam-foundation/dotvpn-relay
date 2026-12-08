@@ -62,9 +62,8 @@ Inside a worktree the parent `go.work` does not list it, so run Go there with `G
 
 ### Dependabot and private lab
 
-`evasion-gate` clones private `dotvpn-lab`. Add repository secret `CI_TOKEN` under
-**Settings → Secrets and variables → Dependabot** (same PAT used for release-please)
-so Dependabot PRs can run the gate. Without it, Dependabot evasion runs fail to clone lab.
+`evasion-gate` clones private `dotvpn-lab`. It uses the organization secret `DOTVPN_CI_TOKEN` (Actions + Dependabot stores under payam-foundation). Do not add per-repo `CI_TOKEN` copies.
+
 
 ## Licence of contributions
 
